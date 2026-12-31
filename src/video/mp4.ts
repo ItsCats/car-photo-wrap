@@ -66,6 +66,10 @@ export interface Film {
   pieces: { at: number; size: number; time: number; key: boolean }[];
   /** How far a phone was turned: quarter turns clockwise. */
   turns: 0 | 1 | 2 | 3;
+  /** As it is shown, turned. */
+  width: number;
+  height: number;
+  seconds: number;
 }
 
 export interface VideoInfo {
@@ -216,7 +220,12 @@ function readFilm(track: Box[], movieScale: number): Film | null {
   const o = tkhd[0] === 1 ? 52 : 40;
   const [a, b, c, d] = [m.getInt32(o), m.getInt32(o + 4), m.getInt32(o + 12), m.getInt32(o + 16)].map((v) => Math.round(v / 65536));
   const turns = a === 1 && d === 1 ? 0 : b === 1 && c === -1 ? 1 : a === -1 && d === -1 ? 2 : b === -1 && c === 1 ? 3 : null;
-  return turns === null ? null : { codec: codecOf(kind.kind, setup), setup: setup.slice(), pieces, turns };
+  if (turns === null) return null;
+  const size = [m.getUint32(o + 36) / 65536, m.getUint32(o + 40) / 65536].map(Math.round);
+  if (!size[0] || !size[1]) return null;
+  const [width, height] = turns % 2 ? [size[1], size[0]] : size;
+  const last = pieces.reduce((t, p) => Math.max(t, p.time), 0) / 1e6 + (list[list.length - 1].ticks || scale / 30) / scale;
+  return { codec: codecOf(kind.kind, setup), setup: setup.slice(), pieces, turns, width, height, seconds: last };
 }
 
 /** What an MP4 or MOV file says about itself. Other kinds of video give nulls. */

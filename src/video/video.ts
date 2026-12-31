@@ -84,29 +84,53 @@ export async function wrapVideo(file: Blob, o: Omit<FollowInput, 'frames'>, most
     },
     play(look, each) {
       playing?.stop();
-      const v = frames.player;
-      const smooth = 'requestVideoFrameCallback' in v;
       let on = true;
       let id = 0;
-      const next = () => {
-        id = smooth ? v.requestVideoFrameCallback(show) : requestAnimationFrame(() => show(0, null));
+      const v = frames.player;
+      const smooth = !!v && 'requestVideoFrameCallback' in v;
+      /** Without the player (none, or a phone that saves power won't let it run): picture by picture from the decoder. */
+      const stepping = async () => {
+        for (let i = 0, start = performance.now(); on; i++) {
+          if (i >= frames.count) {
+            i = 0;
+            start = performance.now();
+          }
+          const c = await frames.grab(i).then((src) => (on ? paint(src, i, look()) : null), () => null);
+          if (!c) return;
+          each(c);
+          const early = start + (i * 1000) / frames.fps - performance.now();
+          if (early < -500) start = performance.now() - (i * 1000) / frames.fps; // slower than the video: no hurry
+          await new Promise((r) => setTimeout(r, Math.max(0, early)));
+        }
       };
-      const show = (_: number, about: { mediaTime: number } | null) => {
-        if (!on) return;
-        const i = Math.floor((about?.mediaTime ?? v.currentTime) * frames.fps + 0.25);
-        if (i >= frames.count) v.currentTime = 0;
-        else each(paint(v, i, look()));
-        if (v.ended || v.paused) void v.play().catch(() => undefined);
+      if (!v) void stepping();
+      else {
+        const next = () => {
+          id = smooth ? v.requestVideoFrameCallback(show) : requestAnimationFrame(() => show(0, null));
+        };
+        const show = (_: number, about: { mediaTime: number } | null) => {
+          if (!on) return;
+          const i = Math.floor((about?.mediaTime ?? v.currentTime) * frames.fps + 0.25);
+          if (i >= frames.count) v.currentTime = 0;
+          else each(paint(v, i, look()));
+          if (v.ended || v.paused) void v.play().catch(() => undefined);
+          next();
+        };
+        v.loop = true;
+        v.currentTime = 0;
         next();
-      };
-      v.loop = true;
-      v.currentTime = 0;
-      void v.play().catch(() => undefined);
-      next();
+        v.play().catch(() => {
+          if (!on) return;
+          if (smooth) v.cancelVideoFrameCallback(id);
+          else cancelAnimationFrame(id);
+          void stepping();
+        });
+      }
       return (playing = {
         stop() {
           if (!on) return;
           on = false;
+          if (!v) return;
           if (smooth) v.cancelVideoFrameCallback(id);
           else cancelAnimationFrame(id);
           v.pause();

@@ -50,6 +50,7 @@ your internet after the first photo and try another one. It still works.
 - Number plates and stickers on the car get covered like the rest of the panel.
 - Videos: people or things that pass in front of the car get the wrap drawn over them. Only the first minute is used, and
   making it takes a little longer than the video on a computer, and more on a phone.
+- Firefox often can't open videos made with an iPhone. Chrome, Edge and Safari can.
 - Motorbikes don't work.
 
 ---

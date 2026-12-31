@@ -43,7 +43,8 @@ describe('the finished file', () => {
     const info = await videoInfo(file);
     expect(info.fps).toBeCloseTo(29.97, 1);
     expect(info.sound).toMatchObject({ scale: 44100, channels: 2, skip: 2112, late: 0 });
-    expect(info.film).toMatchObject({ codec: 'avc1.640028', turns: 0 });
+    expect(info.film).toMatchObject({ codec: 'avc1.640028', turns: 0, width: 1280, height: 720 });
+    expect(info.film!.seconds).toBeCloseTo(60 / 29.97, 2);
     expect(info.film!.pieces).toHaveLength(60);
     expect(info.film!.pieces.filter((p) => p.key)).toHaveLength(2);
     expect(info.film!.pieces[30].time / 1e6).toBeCloseTo(30 / 29.97, 3);
