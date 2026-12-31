@@ -281,7 +281,7 @@ async function useVideo(file: Blob): Promise<void> {
   $('which').hidden = true;
   say('Opening the video');
   const since = performance.now();
-  const got = await long((signal) => wrap.video(file, { stretch: $<HTMLInputElement>('other').checked, signal, onProgress: (s) => !signal.aborted && say(`Following the car: ${Math.round(s * 100)}%${left(s, since)}`) }));
+  const got = await long((signal) => wrap.video(file, { stretch: $<HTMLInputElement>('other').checked, signal, onSeen: (picture) => !signal.aborted && show(picture), onProgress: (s) => !signal.aborted && say(`Following the car: ${Math.round(s * 100)}%${left(s, since)}`) }));
   if (got === undefined) return;
   if (!got) {
     say("No car could be followed in this video. Try one where the whole car can be seen, or tick the box if it's a different model.");
@@ -322,6 +322,7 @@ function useOwnCar(own: OwnCar): void {
   const art = setCar(own.car, sheets, own.name, c ? `3D car: "${c.title}" by ${c.author}, ${c.license}.` : '');
   $('sampleCar').hidden = false;
   $('sample').hidden = true; // it is a photo of the Mustang
+  $('fitNote').hidden = true;
   if (filmFile) {
     void useVideo(filmFile);
     return;
@@ -343,6 +344,7 @@ async function useMustang(): Promise<void> {
   setCar(mustang, MUSTANG.sheets, `${MUSTANG.name}, the sample`, SAMPLE_CREDIT);
   $('sampleCar').hidden = true;
   $('sample').hidden = false;
+  $('fitNote').hidden = false;
   if (filmFile) await useVideo(filmFile);
   else if (photo && !isSample) await find();
   else await useSample();

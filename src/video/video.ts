@@ -44,7 +44,7 @@ export async function wrapVideo(file: Blob, o: Omit<FollowInput, 'frames'>, most
   // fast videos at half their speed: 60 pictures a second would take twice as long and look the same
   let fps = info.fps && info.fps > 9 && info.fps < 130 ? info.fps : 30;
   while (fps > 31) fps /= 2;
-  const frames = await openVideo(file, { fps, most });
+  const frames = await openVideo(file, { fps, most, film: info.film });
   const path = await awake(() => followCar({ ...o, frames })).catch((e) => {
     frames.close();
     throw e;
@@ -130,8 +130,10 @@ export async function wrapVideo(file: Blob, o: Omit<FollowInput, 'frames'>, most
         signal: more.signal,
         sound: info.sound && { from: file, info: info.sound, seconds: frames.seconds },
         async draw(i) {
-          x.drawImage(paint(await frames.grab(i), i, look), 0, 0);
-          if (strip) x.drawImage(strip, 0, height, width, out.height - height);
+          const picture = paint(await frames.grab(i), i, look);
+          if (!strip) return picture;
+          x.drawImage(picture, 0, 0);
+          if (!i) x.drawImage(strip, 0, height, width, out.height - height);
           return out;
         },
       }));

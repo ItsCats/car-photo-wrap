@@ -2,16 +2,19 @@
  * Follows the car through a whole video. The tracker of the live view (track.ts) goes from picture to picture, and about
  * once a second the car is looked for again on its own (the finder's outline, then the picture's edges). What the tracker
  * has drifted by then is taken back out, spread smoothly over the pictures in between, so the wrap neither slides nor jumps.
+ * The finder takes its time, so it works in the background while the tracker goes on; only when it turns out that the
+ * tracker had gone wrong is that part done again.
  */
 import { autoFit, inPlace, refit, tyresSeen, type Mask } from '../autofit';
 import { bendPoint, noBend, type Bend, type Body } from '../bend';
 import { edgeMap, snapToEdges } from '../edges';
 import { readLight, type Light } from '../light';
-import { carLook, Eye } from '../live';
+import { carLook } from '../live';
 import { moved } from '../map';
 import { dolly, projectPoint, type Pose, type V3 } from '../pose';
 import type { PhotoScene } from '../scene';
-import { Tracker, type Look } from '../track';
+import { Tracker, type Gray, type Look } from '../track';
+import { glances } from './glance';
 import type { Frames } from './reader';
 
 export interface FollowInput {
@@ -24,11 +27,15 @@ export interface FollowInput {
   /** Where the car is in a picture (`findCar`). */
   find(picture: HTMLCanvasElement): Promise<{ mask: Float32Array; size: number }>;
   /** Lines the car up in one picture from nothing. `pose` is for the picture's own size. */
-  fit(picture: HTMLCanvasElement, o: { lens: [number, number] }): Promise<{ pose: Pose; bend: Bend; match: number; sure: boolean } | null>;
+  fit(picture: HTMLCanvasElement, o: { lens: [number, number]; found: Promise<{ mask: Float32Array; size: number }> }): Promise<{ pose: Pose; bend: Bend; match: number; sure: boolean } | null>;
   /** The real car is another model: keep the stretch that `fit` finds. */
   stretch?: boolean;
+  /** How many pictures `find` may be given at the same time. */
+  finders?: number;
   /** 0..1 */
   onProgress?: (share: number) => void;
+  /** Now and then, where it has got to: a picture and its camera (for the picture's size), to show something meanwhile. */
+  onSeen?: (picture: HTMLCanvasElement, pose: Pose, light: Light, bend: Bend) => void;
   signal?: AbortSignal;
 }
 
@@ -47,6 +54,7 @@ export interface VideoPath {
 const STILL = 1280; // the long side of the pictures the car is lined up on
 const MASK = 320;
 const EDGES = 640;
+const TRACK = 448; // of the ones the tracker looks at
 const LENS: [number, number] = [0.85, 0.2]; // phones filming at 1x, share of the long side
 const GOOD = 0.87; // outlines that have less in common aren't trusted
 const JUMP = 0.045; // of the picture's width: more than this between the tracker and a fresh line-up, and the tracker starts anew
@@ -92,12 +100,14 @@ interface Run {
 export function driftOf(knots: Run['knots'], fps: number): (i: number) => Nudge {
   const sorted = [...knots].sort((a, b) => a.at - b.at);
   const typical = [...sorted].map((k) => k.match).sort((a, b) => a - b)[sorted.length >> 1];
+  const gaps = sorted.slice(1).map((q, i) => q.at - sorted[i].at).sort((a, b) => a - b);
+  const reach = Math.max(1.3 * fps, 1.2 * (gaps[gaps.length >> 1] ?? 0));
   const soft = sorted.map((k) => {
     let all = 0;
     const turn: V3 = [0, 0, 0];
     const step: V3 = [0, 0, 0];
     for (const q of sorted) {
-      const w = Math.exp(-(((q.at - k.at) / (1.3 * fps)) ** 2)) * (q.match < typical - 0.03 ? 0.15 : 1);
+      const w = Math.exp(-(((q.at - k.at) / reach) ** 2)) * (q.match < typical - 0.03 ? 0.15 : 1);
       all += w;
       for (let i = 0; i < 3; i++) {
         turn[i] += q.off.turn[i] * w;
@@ -113,49 +123,99 @@ export function driftOf(knots: Run['knots'], fps: number): (i: number) => Nudge 
   };
 }
 
+/** Copies of a picture at any size, for the checks. */
+class Glance {
+  private c = document.createElement('canvas');
+  private x = this.c.getContext('2d', { willReadFrequently: false })!;
+  rgba(src: CanvasImageSource, w: number, h: number): Uint8ClampedArray {
+    if (this.c.width !== w || this.c.height !== h) {
+      this.c.width = w;
+      this.c.height = h;
+    }
+    this.x.imageSmoothingQuality = 'medium';
+    this.x.drawImage(src, 0, 0, w, h);
+    return this.x.getImageData(0, 0, w, h).data;
+  }
+  grey(src: CanvasImageSource, w: number, h: number): Uint8Array {
+    const d = this.rgba(src, w, h);
+    return Uint8Array.from({ length: w * h }, (_, i) => (d[i * 4] * 77 + d[i * 4 + 1] * 151 + d[i * 4 + 2] * 28) >> 8);
+  }
+}
+
+/** A picture kept aside for the finder, and what it says once it has looked. */
+interface Check {
+  at: number;
+  still: HTMLCanvasElement;
+  /** The tracker's view of it: to start from there again if need be. */
+  pic: Gray;
+  tracked: Pose | null;
+  guess: Pose;
+  found: Promise<{ mask: Float32Array; size: number } | Error>;
+  ready: boolean;
+}
+
 export async function followCar(o: FollowInput): Promise<VideoPath | null> {
   const { frames, scene, bounds, body } = o;
   const { width: W, height: H, count, fps } = frames;
   const k = Math.min(1, STILL / Math.max(W, H));
   const w = Math.round(W * k);
   const h = Math.round(H * k);
-  const canvas = (cw: number, ch: number) => {
-    const c = document.createElement('canvas');
-    c.width = cw;
-    c.height = ch;
-    return [c, c.getContext('2d', { willReadFrequently: true })!] as const;
+  // pictures put aside, used again and again
+  const spare: HTMLCanvasElement[] = [];
+  const keep = (src: CanvasImageSource): HTMLCanvasElement => {
+    const c = spare.pop() ?? document.createElement('canvas');
+    if (c.width !== w || c.height !== h) {
+      c.width = w;
+      c.height = h;
+    }
+    c.getContext('2d')!.drawImage(src, 0, 0, w, h);
+    return c;
   };
-  const [still, pen] = canvas(w, h);
-  const [small, smallPen] = canvas(1, 1);
-  const grey = (sw: number, sh: number) => {
-    small.width = sw;
-    small.height = sh;
-    smallPen.imageSmoothingQuality = 'high';
-    smallPen.drawImage(still, 0, 0, sw, sh);
-    const d = smallPen.getImageData(0, 0, sw, sh).data;
-    return Uint8Array.from({ length: sw * sh }, (_, i) => (d[i * 4] * 77 + d[i * 4 + 1] * 151 + d[i * 4 + 2] * 28) >> 8);
-  };
+  const glance = new Glance();
   const stop = () => o.signal?.throwIfAborted();
   const breathe = () => new Promise((r) => setTimeout(r, 0));
+  const finders = Math.max(1, o.finders ?? 1);
 
   // ---------------------------------------------------------------- the lens and the car's shape, from a few pictures
   const seen: { at: number; pose: Pose; bend: Bend; match: number; sure: boolean }[] = [];
-  const looks = [0.5, 0.2, 0.8, 0.04, 0.96, 0.35, 0.65].map((q) => Math.min(count - 1, Math.round(q * count)));
-  for (const [n, at] of [...new Set(looks)].entries()) {
-    pen.drawImage(await frames.grab(at), 0, 0, w, h);
-    const got = await o.fit(still, { lens: LENS });
+  const looks = [...new Set([0.02, 0.45, 0.8, 0.25, 0.97, 0.6, 0.35].map((q) => Math.min(count - 1, Math.round(q * count))))];
+  /** Enough to go by: two that are sure of themselves and agree on the lens. */
+  const enough = () => {
+    const good = seen.filter((q) => q.sure && q.match > 0.93);
+    return good.length >= 4 || good.some((a, i) => good.slice(i + 1).some((b) => Math.abs(Math.log(a.pose.f / b.pose.f)) < 0.05 && Math.abs(a.at - b.at) > count * 0.1));
+  };
+  // the finder is one picture ahead: it looks at the next while this one is lined up
+  const asked = new Map<number, { still: HTMLCanvasElement; found: ReturnType<FollowInput['find']> }>();
+  const ask = async (at: number | undefined) => {
+    if (at === undefined || asked.has(at)) return;
+    const still = keep(await frames.grab(at));
+    const found = o.find(still);
+    found.catch(() => undefined);
+    asked.set(at, { still, found });
+  };
+  for (const [n, at] of looks.entries()) {
+    await ask(at);
+    if (n < 2) await ask(looks[n + 1]);
+    const { still, found } = asked.get(at)!;
+    const got = await o.fit(still, { lens: LENS, found });
     stop();
-    if (got) seen.push({ at, ...got });
+    if (got) {
+      seen.push({ at, ...got });
+      const light = readLight(glance.rgba(still, 320, Math.round((320 * h) / w)), Uint8Array.from(scene.surface(scaled(got.pose, 320 / w), 320, Math.round((320 * h) / w), got.bend).kind, (q) => (q === 1 ? 1 : 0)), 320, Math.round((320 * h) / w));
+      if (light) o.onSeen?.(still, got.pose, light, got.bend);
+    }
     o.onProgress?.((0.12 * (n + 1)) / looks.length);
-    if (seen.filter((q) => q.sure && q.match > 0.93).length >= 4) break;
+    if (enough()) break;
   }
   if (!seen.length) return null;
   const rank = (q: (typeof seen)[number]) => q.match + (q.sure ? 0.05 : 0);
-  seen.sort((a, b) => rank(b) - rank(a));
-  const start = seen[0];
-  const trusted = seen.filter((q) => rank(q) > rank(start) - 0.06).map((q) => q.pose.f).sort((a, b) => a - b);
-  const f = trusted[trusted.length >> 1];
-  const bend = o.stretch ? start.bend : noBend;
+  const best = seen.reduce((a, q) => (rank(q) > rank(a) ? q : a));
+  const trusted = seen.filter((q) => rank(q) > rank(best) - 0.06);
+  const lenses = trusted.map((q) => q.pose.f).sort((a, b) => a - b);
+  const f = lenses.length % 2 ? lenses[lenses.length >> 1] : Math.sqrt(lenses[lenses.length / 2 - 1] * lenses[lenses.length / 2]);
+  const bend = o.stretch ? best.bend : noBend;
+  // the earliest good one: going forward is much quicker than going back
+  const start = trusted.reduce((a, q) => (q.at < a.at ? q : a));
   const first = dolly(start.pose, f / start.pose.f, [0, 0.6, 0]);
 
   // ---------------------------------------------------------------- lining up afresh
@@ -166,33 +226,30 @@ export async function followCar(o: FollowInput): Promise<VideoPath | null> {
   const ew = Math.round(w * ek);
   const eh = Math.round(h * ek);
   const look = (p: Pose, a: number, b: number) => scene.surface(p, a, b, bend);
-  /** The camera for the picture in `still`, found on its own; `guess`: about where it should be. */
-  const lineUp = async (guess: Pose | null): Promise<{ pose: Pose; match: number; light: Light | null } | null> => {
-    const found = await o.find(still);
+  /** The camera for a picture, found on its own; `guess`: about where it should be. */
+  const lineUp = async (still: HTMLCanvasElement, found: { mask: Float32Array; size: number }, guess: Pose | null): Promise<{ pose: Pose; match: number; light: Light | null } | null> => {
     const mask: Mask = inPlace({ x: 0, y: 0, w: 1, h: 1 }, found.mask, found.size, mw, mh);
-    const input = { mask, edges: edgeMap(grey(mw, mh), mw, mh), look, bounds };
+    const input = { mask, edges: edgeMap(glance.grey(still, mw, mh), mw, mh), look, bounds };
     let got = guess && refit(input, scaled(guess, mk), bend);
     if (!got || got.match < GOOD) {
-      const dim = grey(Math.min(960, w), Math.round((h * Math.min(960, w)) / w));
-      const dk = Math.min(960, w) / mw;
-      const wheels = (p: Pose) => tyresSeen(dim, Math.min(960, w), Math.round((h * Math.min(960, w)) / w), scaled(p, dk), o.wheels.filter((q) => q[2] > 0 === p.c[2] > 0), (q) => bendPoint(q, body, bend));
+      const dw = Math.min(960, w);
+      const dh = Math.round((h * dw) / w);
+      const dim = glance.grey(still, dw, dh);
+      const wheels = (p: Pose) => tyresSeen(dim, dw, dh, scaled(p, dw / mw), o.wheels.filter((q) => q[2] > 0 === p.c[2] > 0), (q) => bendPoint(q, body, bend));
       const fresh = await autoFit({ ...input, wheels, focalPx: f * mk, pause: async () => (await breathe(), !o.signal?.aborted) });
       if (fresh && fresh.match > (got?.match ?? 0) + 0.02) got = fresh;
     }
     if (!got || got.match < GOOD) return null;
     let pose = scaled({ ...got.pose, f: f * mk }, 1 / mk);
+    const rgba = glance.rgba(still, ew, eh);
     if (!o.stretch) {
-      const e = edgeMap(grey(ew, eh), ew, eh);
-      const s = snapToEdges(e, scaled(pose, ek), (p) => look(p, ew, eh), { focalPx: f * ek, reach: [0.014, 0.004], rounds: 6 });
+      const grey = Uint8Array.from({ length: ew * eh }, (_, i) => (rgba[i * 4] * 77 + rgba[i * 4 + 1] * 151 + rgba[i * 4 + 2] * 28) >> 8);
+      const s = snapToEdges(edgeMap(grey, ew, eh), scaled(pose, ek), (p) => look(p, ew, eh), { focalPx: f * ek, reach: [0.014, 0.004], rounds: 6 });
       if (s.better) pose = scaled(s.pose, 1 / ek);
     }
     pose = { ...pose, f };
     const s = look(scaled(pose, ek), ew, eh);
-    small.width = ew;
-    small.height = eh;
-    smallPen.drawImage(still, 0, 0, ew, eh);
-    const light = readLight(smallPen.getImageData(0, 0, ew, eh).data, Uint8Array.from(s.kind, (q) => (q === 1 ? 1 : 0)), ew, eh);
-    return { pose, match: got.match, light };
+    return { pose, match: got.match, light: readLight(rgba, Uint8Array.from(s.kind, (q) => (q === 1 ? 1 : 0)), ew, eh) };
   };
   const box: V3[] = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => bendPoint([i & 1 ? bounds.max[0] : bounds.min[0], i & 2 ? bounds.max[1] : bounds.min[1], i & 4 ? bounds.max[2] : bounds.min[2]], body, bend));
   /** How far apart two cameras put the car, as a share of the picture's width. */
@@ -210,8 +267,10 @@ export async function followCar(o: FollowInput): Promise<VideoPath | null> {
   };
 
   // ---------------------------------------------------------------- from picture to picture
-  const eye = new Eye(w, h);
-  const ye = eye.w / w;
+  const yw = Math.round((w * Math.min(1, TRACK / Math.max(w, h))) / 4) * 4;
+  const yh = Math.round((h * yw) / w);
+  const ye = yw / w;
+  const eyes = glances(yw, yh);
   const reach = { x: Math.max(-bounds.min[0], bounds.max[0]) + 2.5, z: bounds.max[2] + 2.5 };
   const whole = carLook(scene, bend, !!o.stretch, reach);
   /** For a car that drives: only what is on the car itself, and not its wheels. */
@@ -226,75 +285,179 @@ export async function followCar(o: FollowInput): Promise<VideoPath | null> {
       },
     };
   };
-  const EVERY = Math.max(4, Math.round(fps * 0.9));
-  const lights = new Map<number, Light>();
-  const anchors: VideoPath['notes']['anchors'] = [];
-  let done = 0;
+  const slow = finders === 1; // a phone: the finder is what everything else waits for
+  const EVERY = Math.max(4, Math.round(fps * (slow ? 1.3 : 0.9)));
+  /** The tracker does well: it is checked less often. */
+  const RARELY = Math.round(fps * (slow ? 2.6 : 1.8));
+  const SHOW = Math.max(1, Math.round(fps / 3));
+  const zero = (): Nudge => ({ turn: [0, 0, 0], step: [0, 0, 0] });
 
-  /** Goes from `from` toward `to`, starting at a camera that is known. */
-  const walk = async (from: number, to: number, pose: Pose, way: Look, quiet = false): Promise<{ runs: Run[]; offs: number[] }> => {
+  interface Walk {
+    runs: Run[];
+    anchors: { at: number; match: number; off: number }[];
+    lights: Map<number, Light>;
+  }
+  /** Goes from `from` toward `to`, starting at a camera that is known. `judge` is asked after each check; false ends it there. */
+  const walk = async (from: number, to: number, pose: Pose, way: Look, judge: (offs: number[]) => boolean | Promise<boolean> = () => true, progress?: (i: number) => void): Promise<Walk | null> => {
     const dir = Math.sign(to - from) || 1;
-    const runs: Run[] = [];
+    const out: Walk = { runs: [], anchors: [], lights: new Map() };
     const offs: number[] = [];
-    let run: Run = { poses: new Map([[from, pose]]), knots: [{ at: from, off: { turn: [0, 0, 0], step: [0, 0, 0] }, match: 1 }] };
-    runs.push(run);
-    const tracker = new Tracker(eye.w, eye.h, way);
-    tracker.lock(eye.see(await frames.grab(from)), scaled(pose, ye));
+    let run: Run = { poses: new Map([[from, pose]]), knots: [{ at: from, off: zero(), match: 1 }] };
+    out.runs.push(run);
+    let tracker = new Tracker(yw, yh, way);
+    eyes.put(await frames.grab(from), 0);
+    tracker.lock(eyes.take(0), scaled(pose, ye));
     let last = pose;
     let checked = from;
-    for (let i = from + dir; dir > 0 ? i <= to : i >= to; i += dir) {
-      stop();
+    let every = EVERY;
+    let light: Light | null = null;
+    let open: Check[] = [];
+    /** The car was lost in the last picture: check the next one. */
+    let missed = false;
+    /** Gets a picture ready: small for the tracker, and whole when it will be checked or shown. */
+    const ready = async (i: number) => {
       const src = await frames.grab(i);
-      const pic = eye.see(src);
+      const slot = (i & 1) as 0 | 1;
+      eyes.put(src, slot);
+      const due = missed || (i === to ? Math.abs(i - checked) > EVERY * 0.6 : Math.abs(i - checked) >= every && Math.abs(to - i) > EVERY * 0.4);
+      const show = !!light && i % SHOW === 0 && !!o.onSeen;
+      return { i, slot, due, show, still: due || show ? keep(src) : null };
+    };
+    let next: Awaited<ReturnType<typeof ready>> | null = null;
+    const forget = () => {
+      if (next?.still) spare.push(next.still);
+      next = null;
+    };
+    /** Works through one check. Gives the picture to go on from when the tracker had it wrong there. */
+    const settle = async (c: Check): Promise<number | null | false> => {
+      const found = await c.found;
+      stop();
+      if (found instanceof Error) throw found;
+      const real = await lineUp(c.still, found, c.guess);
+      stop();
+      spare.push(c.still);
+      if (!real) return null;
+      const off = c.tracked ? apart(c.tracked, real.pose) : 1;
+      offs.push(off);
+      every = off < 0.012 && offs.length > 2 ? Math.min(RARELY, Math.round(every * 1.3)) : EVERY;
+      out.anchors.push({ at: c.at, match: real.match, off });
+      if (real.light) {
+        out.lights.set(c.at, real.light);
+        light = real.light;
+      }
+      if (c.tracked) run.knots.push({ at: c.at, off: between(c.tracked, real.pose), match: real.match });
+      const good = await judge(offs);
+      if (!good) return false;
+      if (off <= JUMP) return null;
+      // what came after this picture was built on a wrong place: again from here
+      for (const i of [...run.poses.keys()]) if ((i - c.at) * dir > 0) run.poses.delete(i);
+      run = { poses: new Map([[c.at, real.pose]]), knots: [{ at: c.at, off: zero(), match: real.match }] };
+      out.runs.push(run);
+      tracker = new Tracker(yw, yh, way);
+      tracker.lock(c.pic, scaled(real.pose, ye));
+      last = real.pose;
+      checked = c.at;
+      open.forEach((q) => {
+        void q.found;
+        spare.push(q.still);
+      });
+      open = [];
+      return c.at;
+    };
+    for (let i = from + dir; ; i += dir) {
+      const over = dir > 0 ? i > to : i < to;
+      // checks that are done, or that have to be: at the end, when too many wait, and when the car is lost
+      while (open.length && (over || open.length > finders || !tracker.pose || tracker.lost || open[0].ready)) {
+        const back = await settle(open.shift()!);
+        if (back === false) return null;
+        if (back !== null) {
+          i = back + dir;
+          missed = false;
+          forget();
+          break;
+        }
+      }
+      if (dir > 0 ? i > to : i < to) {
+        if (open.length) {
+          i -= dir;
+          continue;
+        }
+        break;
+      }
+      stop();
+      const now: Awaited<ReturnType<typeof ready>> = next?.i === i ? next : await ready(i);
+      next = null;
+      if (now.due) checked = i;
+      if (dir > 0 ? i < to : i > to) next = await ready(i + dir);
+      const pic = eyes.take(now.slot);
       const t = tracker.step(pic);
       const p = t && scaled(t, 1 / ye);
       if (p) {
         run.poses.set(i, p);
         last = p;
       }
-      const due = Math.abs(i - checked) >= EVERY || i === to;
-      if (due || (!p && Math.abs(i - checked) >= EVERY / 3)) {
-        checked = i;
-        pen.drawImage(src, 0, 0, w, h);
-        const real = await lineUp(p ?? last);
-        stop();
-        if (real) {
-          const off = p ? apart(p, real.pose) : 1;
-          offs.push(off);
-          if (!quiet) {
-            anchors.push({ at: i, match: real.match, off });
-            if (real.light) lights.set(i, real.light);
-          }
-          if (p) run.knots.push({ at: i, off: between(p, real.pose), match: real.match });
-          if (off > JUMP) {
-            run = { poses: new Map([[i, real.pose]]), knots: [{ at: i, off: { turn: [0, 0, 0], step: [0, 0, 0] }, match: real.match }] };
-            runs.push(run);
-            tracker.lock(pic, scaled(real.pose, ye));
-            last = real.pose;
-          }
-        }
+      missed = !p && Math.abs(i - checked) >= EVERY / 3;
+      if (now.due) {
+        const still = now.still!;
+        const check: Check = { at: i, still, pic, tracked: p, guess: p ?? last, ready: false, found: o.find(still).catch((e: Error) => e) };
+        void check.found.then(() => (check.ready = true));
+        open.push(check);
       }
-      if (!quiet) o.onProgress?.(0.12 + (0.88 * ++done) / count);
+      progress?.(i);
+      if (now.show && p && light) o.onSeen!(now.still!, p, light, bend);
+      if (now.still && !now.due) spare.push(now.still);
+      // now and then the page gets a turn, and the finder's answers come in
+      if (i % 4 === 0) await breathe();
     }
-    return { runs, offs };
+    return out;
   };
 
   // the first picture again, now that the lens is known
-  pen.drawImage(await frames.grab(start.at), 0, 0, w, h);
-  const begin = await lineUp(first);
+  const again = asked.get(start.at)!;
+  const begin = await lineUp(again.still, await again.found, first);
+  asked.forEach((q) => spare.push(q.still));
   const from = begin?.pose ?? first;
-  if (begin?.light) lights.set(start.at, begin.light);
-  // a car standing still is followed best by the ground round it; one that drives only by itself. Try a few seconds of each
-  const ahead = Math.min(count - 1, start.at + EVERY * 3);
-  const trial = ahead > start.at ? [start.at, ahead] : [start.at, Math.max(0, start.at - EVERY * 3)];
+  let done = 0;
+  const report = (i: number, whence: number, span: number, base: number) => {
+    done = Math.max(done, base + Math.abs(i - whence) / Math.max(1, span));
+    o.onProgress?.(0.12 + 0.88 * Math.min(1, done));
+  };
+  // a car standing still is followed best by the ground round it; one that drives only by itself. Most stand still: that is
+  // tried first, and the other only when the first checks say that it doesn't fit
+  const middle = (v: number[]) => (v.length ? [...v].sort((a, b) => a - b)[v.length >> 1] : 1);
   let way: 'scene' | 'car' = 'scene';
-  if (trial[1] !== trial[0]) {
-    const mid = (v: number[]) => (v.length ? [...v].sort((a, b) => a - b)[v.length >> 1] : 1);
-    const still1 = mid((await walk(trial[0], trial[1], from, whole, true)).offs);
-    if (still1 > 0.02 && mid((await walk(trial[0], trial[1], from, carOnly, true)).offs) < still1 * 0.7) way = 'car';
+  let judged = false;
+  const total = count;
+  const go = async (to: number, base: number) => {
+    const span = total;
+    const each = (i: number) => report(i, start.at, span, base);
+    const judge = async (offs: number[]) => {
+      if (judged || offs.length < 3) return true;
+      judged = true;
+      const ground = middle(offs);
+      if (ground <= 0.02) return true;
+      const dir = Math.sign(to - start.at) || 1;
+      const trial: number[] = [];
+      await walk(start.at, start.at + dir * Math.min(Math.abs(to - start.at), EVERY * 3), from, carOnly, (o2) => (trial.splice(0, trial.length, ...o2), true));
+      if (middle(trial) >= ground * 0.7) return true;
+      way = 'car';
+      return false;
+    };
+    return (await walk(start.at, to, from, way === 'car' ? carOnly : whole, judge, each)) ?? (await walk(start.at, to, from, carOnly, undefined, each));
+  };
+  let forward: Walk | null;
+  let backward: Walk | null;
+  try {
+    forward = await go(count - 1, start.at / total);
+    backward = start.at ? await go(0, 0) : null;
+  } finally {
+    eyes.dispose();
   }
-  const use = way === 'car' ? carOnly : whole;
-  const runs = [...(await walk(start.at, count - 1, from, use)).runs, ...(start.at ? (await walk(start.at, 0, from, use)).runs : [])];
+  const parts = [forward, backward].filter((q): q is Walk => !!q);
+  const runs = parts.flatMap((q) => q.runs);
+  const anchors = parts.flatMap((q) => q.anchors).sort((a, b) => a.at - b.at);
+  const lights = new Map(parts.flatMap((q) => [...q.lights]));
+  if (begin?.light) lights.set(start.at, begin.light);
 
   // ---------------------------------------------------------------- one smooth path
   const poses: (Pose | null)[] = new Array(count).fill(null);
@@ -322,5 +485,5 @@ export async function followCar(o: FollowInput): Promise<VideoPath | null> {
   const known = [...lights].sort((a, b) => a[0] - b[0]);
   const light = poses.map((p, i) => (p && known.length ? mixLights(known.map(([at, l]) => ({ light: l, weight: Math.exp(-(((at - i) / (1.1 * fps)) ** 2)) + 1e-9 }))) : null));
   o.onProgress?.(1);
-  return { fps, width: W, height: H, poses, lights: light, bend, notes: { way, anchors: anchors.sort((a, b) => a.at - b.at), lost } };
+  return { fps, width: W, height: H, poses, lights: light, bend, notes: { way, anchors, lost } };
 }

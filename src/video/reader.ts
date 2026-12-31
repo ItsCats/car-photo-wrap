@@ -1,4 +1,9 @@
-/** Steps through a video file picture by picture, with the browser's own player, so it reads whatever the browser plays. */
+/**
+ * Steps through a video file picture by picture: with the browser's decoder where it can (stream.ts), else with its
+ * player, which reads whatever the browser plays but takes its time.
+ */
+import type { Film } from './mp4';
+import { Stream } from './stream';
 
 export interface Frames {
   /** Pictures at `fps` a second, numbered from 0. */
@@ -12,6 +17,8 @@ export interface Frames {
 
 export interface VideoFile extends Frames {
   readonly seconds: number;
+  /** Whether the decoder is used. */
+  readonly fast: boolean;
   /** The player itself, for showing it at its own speed. `grab` finds its place again afterwards. */
   readonly player: HTMLVideoElement;
   close(): void;
@@ -36,8 +43,25 @@ const once = (v: HTMLVideoElement, name: string, ms: number) =>
     v.addEventListener('error', off);
   });
 
-/** `fps`: pictures a second to step at (see `videoInfo` in mp4.ts); `most`: seconds of it that are used. */
-export async function openVideo(file: Blob, o: { fps?: number; most?: number } = {}): Promise<VideoFile> {
+/** How different two pictures are at a tiny size, 0..255. */
+function difference(a: CanvasImageSource, b: CanvasImageSource): number {
+  const tiny = (q: CanvasImageSource) => {
+    const c = document.createElement('canvas');
+    c.width = 48;
+    c.height = 48;
+    const x = c.getContext('2d', { willReadFrequently: true })!;
+    x.drawImage(q, 0, 0, 48, 48);
+    return x.getImageData(0, 0, 48, 48).data;
+  };
+  const p = tiny(a);
+  const q = tiny(b);
+  return p.reduce((s, v, i) => s + Math.abs(v - q[i]), 0) / p.length;
+}
+/** The decoder's pictures must look like the player's: else (an unusual file, other colours) the player it is. */
+const ALIKE = 7;
+
+/** `fps`: pictures a second to step at, and `film` (see `videoInfo` in mp4.ts); `most`: seconds of it that are used. */
+export async function openVideo(file: Blob, o: { fps?: number; most?: number; film?: Film | null } = {}): Promise<VideoFile> {
   const v = document.createElement('video');
   const url = URL.createObjectURL(file);
   v.muted = true;
@@ -72,25 +96,70 @@ export async function openVideo(file: Blob, o: { fps?: number; most?: number } =
   const fps = o.fps ?? 30;
   const seconds = Math.min(v.duration, o.most ?? Infinity);
   const count = Math.max(1, Math.floor(seconds * fps + 0.01));
-  let at = -1;
+  const width = v.videoWidth;
+  const height = v.videoHeight;
+  const middle = (i: number) => Math.min((i + 0.5) / fps, v.duration - 0.001);
+  const jump = async (i: number): Promise<HTMLVideoElement> => {
+    const time = middle(i);
+    if (Math.abs(v.currentTime - time) < 1e-4) return v;
+    const shown = LATE && 'requestVideoFrameCallback' in v ? new Promise<void>((r) => v.requestVideoFrameCallback(() => r())) : null;
+    // the middle of a picture's time, so rounding can't land on its neighbour
+    v.currentTime = time;
+    if (!(await once(v, 'seeked', 8_000))) throw new VideoError('The video stopped being readable.');
+    if (shown) await Promise.race([shown, new Promise((r) => setTimeout(r, 90))]);
+    return v;
+  };
+
+  // the decoder doesn't know that a phone was held upright: turned here
+  const turned = document.createElement('canvas');
+  const turn = o.film?.turns ? turned.getContext('2d') : null;
+  if (turn) {
+    turned.width = width;
+    turned.height = height;
+  }
+  const upright = (f: VideoFrame): CanvasImageSource => {
+    if (!turn || !o.film) return f;
+    const side = o.film.turns % 2 === 1;
+    turn.setTransform(1, 0, 0, 1, width / 2, height / 2);
+    turn.rotate((o.film.turns * Math.PI) / 2);
+    turn.drawImage(f, side ? -height / 2 : -width / 2, side ? -width / 2 : -height / 2, side ? height : width, side ? width : height);
+    return turned;
+  };
+  let stream: Stream | null = o.film && (await Stream.works(o.film)) ? new Stream(file, o.film) : null;
+  if (stream)
+    try {
+      for (const i of [Math.min(count - 1, 3), Math.min(count - 1, Math.round(fps * 1.5))]) if (difference(upright(await stream.at(middle(i))), await jump(i)) > ALIKE) throw new Error('The decoder shows it differently.');
+    } catch (e) {
+      console.info('video: with the player,', (e as Error).message);
+      stream.close();
+      stream = null;
+    }
+  let at = -2;
   return {
     count,
     fps,
     seconds,
+    fast: !!stream,
     player: v,
-    width: v.videoWidth,
-    height: v.videoHeight,
+    width,
+    height,
     async grab(i) {
-      const middle = Math.min((i + 0.5) / fps, v.duration - 0.001);
-      if (i === at && Math.abs(v.currentTime - middle) < 0.5 / fps) return v;
-      const shown = LATE && 'requestVideoFrameCallback' in v ? new Promise<void>((r) => v.requestVideoFrameCallback(() => r())) : null;
-      // the middle of a picture's time, so rounding can't land on its neighbour
-      v.currentTime = middle;
-      if (!(await once(v, 'seeked', 8_000))) throw new VideoError('The video stopped being readable.');
-      if (shown) await Promise.race([shown, new Promise((r) => setTimeout(r, 90))]);
+      // the decoder only goes forward: for one step back the player is quicker
+      const back = i === at - 1;
       at = i;
-      return v;
+      if (stream && !back)
+        try {
+          return upright(await stream.at(middle(i)));
+        } catch (e) {
+          console.info('video: on with the player,', (e as Error).message);
+          stream.close();
+          stream = null;
+        }
+      return jump(i);
     },
-    close,
+    close() {
+      stream?.close();
+      close();
+    },
   };
 }

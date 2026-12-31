@@ -56,6 +56,7 @@ interface Tried extends AutoFit {
   inside: number;
 }
 const SURE = 0.88; // less than this in common with the outline is a guess (right ones are at 0.94 and more) ...
+const EXCELLENT = 0.968;
 const LESS = 0.78; // ... unless everything inside it sits on edges too: the finder may miss a black top on a white car. Wrong directions never got past 0.72 inside; only when the 3D car is the same model, another one's windows are elsewhere
 const INSIDE = 0.8;
 
@@ -407,8 +408,8 @@ export async function autoFit(o: AutoFitInput): Promise<AutoFit | null> {
   return { pose: win.pose, bend: win.bend, match: win.match, lead: other ? win.score - other.score : 1, rival: other ? cornerOf(other.pose) : undefined };
 }
 
-/** Pulls the 3D car's outline onto the mask's from a rough start: a shorter reach every round. */
-function pull(o: AutoFitInput, from: Pose, focal: number, stretch?: Bend): AutoFit | null {
+/** Pulls the 3D car's outline onto the mask's from a rough start: a shorter reach every round. `first`: the round to begin with, when it is close already. */
+function pull(o: AutoFitInput, from: Pose, focal: number, stretch?: Bend, first = 0): AutoFit | null {
   const { mask, look, body } = o;
   const { w, h, v } = mask;
   const val = (x: number, y: number) => {
@@ -426,7 +427,7 @@ function pull(o: AutoFitInput, from: Pose, focal: number, stretch?: Bend): AutoF
   let pose = from;
   let bend = stretch;
   let best: AutoFit | null = null;
-  for (let it = 0; it < 12; it++) {
+  for (let it = first; it < 12; it++) {
     const s = look(pose, w, h, bend);
     const m = same(s, mask);
     if (!best || m > best.match)
@@ -517,4 +518,11 @@ export function tyresSeen(gray: Uint8Array, w: number, h: number, pose: Pose, wh
 }
 
 /** Pulls a line-up that is already close onto another picture's mask, keeping its lens and stretch. Null when they don't meet. */
-export const refit = (o: Pick<AutoFitInput, 'mask' | 'edges' | 'look' | 'bounds'>, from: Pose, bend?: Bend): AutoFit | null => pull({ ...o, focalPx: from.f }, from, from.f, bend);
+export function refit(o: Pick<AutoFitInput, 'mask' | 'edges' | 'look' | 'bounds'>, from: Pose, bend?: Bend): AutoFit | null {
+  const input = { ...o, focalPx: from.f };
+  // a short reach is enough nearly always; when the result isn't excellent, the long way round
+  const quick = pull(input, from, from.f, bend, 5);
+  if (quick && quick.match > EXCELLENT) return quick;
+  const full = pull(input, from, from.f, bend);
+  return !full || (quick && quick.match > full.match) ? quick : full;
+}

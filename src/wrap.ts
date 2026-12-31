@@ -7,7 +7,7 @@ import { around, autoFit, cornerOf, inPlace, tyresSeen, type Mask } from './auto
 import { bendPoint, noBend, type Bend } from './bend';
 import type { Car } from './car';
 import { edgeMap, snapLens, snapToEdges } from './edges';
-import { findCar, type FinderFiles, type Part } from './findcar';
+import { carFinders, findCar, readyFinders, type FinderFiles, type Found, type Part } from './findcar';
 import { lightOf, readLight, type Light } from './light';
 import { runLive, type LiveNews, type LiveRun } from './live';
 import { dolly, type Corner, type Pose } from './pose';
@@ -23,6 +23,8 @@ export interface FitOptions {
   corner?: Corner;
   /** The real car is another model than the 3D one: it may be stretched to fit. */
   stretch?: boolean;
+  /** What the finder says about this picture, when it has been asked already. */
+  found?: Promise<Found>;
   /** Percent of the finder's model fetched, the first time only. */
   onProgress?: (percent: number) => void;
   signal?: AbortSignal;
@@ -68,6 +70,8 @@ export interface VideoOptions {
   stretch?: boolean;
   /** 0..1, for the following; saving has its own. */
   onProgress?: (share: number) => void;
+  /** Called a few times a second while it works, with the wrap on what it has got to. Show it: it makes the wait short. */
+  onSeen?: (picture: HTMLCanvasElement) => void;
   signal?: AbortSignal;
 }
 
@@ -142,16 +146,24 @@ export function createPhotoWrap(renderer: THREE.WebGLRenderer, car: Car, finder:
     scene,
     setArt: (art) => scene.setArt(art),
     draw,
-    video: (file, o = {}) =>
-      wrapVideo(file, {
+    video: (file, o = {}) => {
+      // computers look for the car in several pictures at once; a phone has the memory for one
+      const cores = navigator.hardwareConcurrency || 2;
+      const finders = /iPhone|iPad|Android/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1) ? 1 : crossOriginIsolated ? Math.max(1, Math.min(2, cores >> 2)) : Math.max(1, Math.min(4, Math.floor(cores / 3)));
+      carFinders(finders);
+      readyFinders(finder);
+      return wrapVideo(file, {
         ...o,
+        finders,
+        onSeen: o.onSeen && ((picture, pose, light, bend) => o.onSeen!(draw(picture, { pose, light, bend, stretched: !!o.stretch, corner: cornerOf(pose), match: 1, sure: true, width: picture.width, height: picture.height }))),
         scene,
         bounds: car.bounds,
         body: car.body,
         wheels: car.wheels,
         find: (picture) => findCar(picture, finder),
-        fit: (picture, { lens }) => self.fit(picture, { lens, stretch: o.stretch, signal: o.signal }),
-      }),
+        fit: (picture, { lens, found }) => self.fit(picture, { lens, found, stretch: o.stretch, signal: o.signal }),
+      }).finally(() => carFinders(1));
+    },
     async fit(photo, o = {}) {
       const W = photo.width;
       const H = photo.height;
@@ -168,7 +180,7 @@ export function createPhotoWrap(renderer: THREE.WebGLRenderer, car: Car, finder:
         return !o.signal?.aborted;
       };
       const whole: Part = { x: 0, y: 0, w: 1, h: 1 };
-      const seen = await findCar(photo, finder, o.onProgress, whole);
+      const seen = await (o.found ?? findCar(photo, finder, o.onProgress, whole));
       o.signal?.throwIfAborted();
 
       const edges = edgeMap(grey(photo, w, h), w, h);

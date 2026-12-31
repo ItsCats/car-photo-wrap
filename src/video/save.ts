@@ -57,7 +57,15 @@ export async function saveVideo(o: SaveInput): Promise<Blob> {
       encoder.encode(frame, { keyFrame: i % Math.round(o.fps * 2) === 0 });
       frame.close();
       // never more than a few waiting: each one is a whole picture in memory
-      while (encoder.encodeQueueSize > 3 && !failed) await new Promise((r) => setTimeout(r, 4));
+      while (encoder.encodeQueueSize > 4 && !failed)
+        await new Promise<void>((r) => {
+          const on = () => {
+            clearTimeout(stop);
+            r();
+          };
+          const stop = setTimeout(on, 50);
+          encoder.addEventListener('dequeue', on, { once: true });
+        });
       o.onProgress?.((i + 1) / o.count);
     }
     await encoder.flush();

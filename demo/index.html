@@ -22,6 +22,10 @@
 
         <h2>1. The 3D car</h2>
         <p id="carName"></p>
+        <p id="fitNote" class="note">
+          <b>Use a 3D model of your own car for the best result.</b> With another car's model the wrap can look off, mostly at
+          the mirrors, lights, bumpers and window edges.
+        </p>
         <div class="row">
           <button id="ownCar" disabled>Use your own 3D car</button>
           <button id="sampleCar" hidden>Back to the Mustang</button>
@@ -32,7 +36,7 @@
           <p>
             Search for your car on <a href="https://sketchfab.com/search?features=downloadable&amp;q=car&amp;type=models">Sketchfab</a>
             and download the GLB version. Pick one where the paint, windows and lights are separate parts. FBX, OBJ, glTF and
-            the ZIP they come in work too. No model? Skip this and tick the box below.
+            the ZIP they come in work too. No model? You can still tick the box below, but the wrap may not line up everywhere.
           </p>
         </details>
 
@@ -43,7 +47,7 @@
           <button id="sample" disabled>Sample photo</button>
           <input id="file" type="file" accept="image/*,video/*" hidden />
         </div>
-        <label class="check"><input id="other" type="checkbox" /><span>It's a different model than the 3D car, so stretch the 3D car to fit</span></label>
+        <label class="check"><input id="other" type="checkbox" /><span>My car is a different model than the 3D car, so stretch the 3D car to fit (it may look off in places)</span></label>
         <p class="small">A video can be up to a minute long. Walk around the car, or film it driving.</p>
         <div id="which" class="row" hidden></div>
         <div id="working" class="row" hidden><button id="stop" type="button">Stop</button></div>

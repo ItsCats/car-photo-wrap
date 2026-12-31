@@ -39,10 +39,15 @@ describe('the finished file', () => {
   const sound = { from, seconds: 60, info: { scale: 44100, channels: 2, rate: 44100, setup: new Uint8Array([0, 0, 0, 0, 3, 1, 2]), pieces, skip: 2112, late: 0 } };
 
   it('says what is in it, and its sound can be found again', async () => {
-    const file = writeMp4({ width: 1280, height: 720, fps: 29.97, pictures, setup: new Uint8Array([1, 100, 0, 40]), sound });
+    const file = writeMp4({ width: 1280, height: 720, fps: 29.97, pictures, setup: new Uint8Array([1, 100, 0, 40, 255, 225, 0, 0]), sound });
     const info = await videoInfo(file);
     expect(info.fps).toBeCloseTo(29.97, 1);
     expect(info.sound).toMatchObject({ scale: 44100, channels: 2, skip: 2112, late: 0 });
+    expect(info.film).toMatchObject({ codec: 'avc1.640028', turns: 0 });
+    expect(info.film!.pieces).toHaveLength(60);
+    expect(info.film!.pieces.filter((p) => p.key)).toHaveLength(2);
+    expect(info.film!.pieces[30].time / 1e6).toBeCloseTo(30 / 29.97, 3);
+    expect(new Set(new Uint8Array(await file.slice(info.film!.pieces[7].at, info.film!.pieces[7].at + info.film!.pieces[7].size).arrayBuffer()))).toEqual(new Set([7]));
     // two seconds of pictures: no more sound than that
     const heard = info.sound!.pieces.reduce((n, p) => n + p.ticks, 0) / 44100;
     expect(heard).toBeGreaterThan(2);
@@ -56,7 +61,7 @@ describe('the finished file', () => {
     expect(s.indexOf('moov')).toBeLessThan(s.indexOf('mdat') === -1 ? 1e9 : s.indexOf('mdat'));
   });
   it('other files are simply unknown', async () => {
-    expect(await videoInfo(new Blob([new Uint8Array(500).fill(7)]))).toEqual({ fps: null, sound: null });
-    expect(await videoInfo(new Blob([]))).toEqual({ fps: null, sound: null });
+    expect(await videoInfo(new Blob([new Uint8Array(500).fill(7)]))).toEqual({ fps: null, sound: null, film: null });
+    expect(await videoInfo(new Blob([]))).toEqual({ fps: null, sound: null, film: null });
   });
 });

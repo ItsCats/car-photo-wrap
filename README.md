@@ -16,7 +16,14 @@ sound kept. Or point your phone's camera at a car and watch the wrap stay on it 
 designing full-car anime wraps: pick your car, put your art on it, look at it in 3D, and get real-size files for a wrap
 shop. This is the code behind "See it on your car" there.
 
-## Use your own car
+## Use a 3D model of your own car
+
+> **Without one, the wrap can look off.** The page has to know the exact shape of your car. If you use another car's model,
+> it is stretched to fit, but mirrors, lights, bumpers and window edges won't all line up.
+
+![The same photo twice: with a 3D model of the right car the wrap follows every line, with a stretched Mustang it runs over the lights, the mirror and the bumper](docs/right-and-wrong-model.jpg)
+
+*Left: with a 3D model of this car. Right: with the Mustang, stretched to fit.*
 
 1. Find a 3D model of your car, for example on [Sketchfab](https://sketchfab.com/search?features=downloadable&q=car&type=models),
    and download the GLB version. FBX, OBJ, glTF and the ZIP they come in work too.
@@ -24,8 +31,8 @@ shop. This is the code behind "See it on your car" there.
    part wrong, tap that part on the car.
 3. Choose a photo or a video of your car.
 
-No 3D model? Use the Mustang that is already there, and tick the box that says your car is a different model. It gets
-stretched to fit.
+No 3D model? You can still try it with the Mustang that is already there: tick the box that says your car is a different
+model. Expect it to look off in places, as in the picture on the right.
 
 ## Your files stay yours
 
@@ -35,18 +42,14 @@ your internet after the first photo and try another one. It still works.
 
 ## Where it struggles
 
-- A car with no 3D model of its own. Stretching the nearest one gets the big shapes about right, but the edges are off at
-  the nose, the lamps and the wheel arches. This is the same photo done with the Mustang:
-
-  ![The same GR86 wrapped with a stretched 3D Mustang: the doors look right, the front does not](docs/another-car.jpg)
-
+- A car with no 3D model of its own, as shown above.
 - 3D models made as one solid piece, because the paint can't be told apart from the windows.
 - A car that is cut off on both sides of the photo, or hidden behind something.
 - Very dark or mirror-like paint. It gives little light to read, so the wrap looks flatter.
 - Cropped photos. The middle of the picture is taken as the middle of the lens.
 - Number plates and stickers on the car get covered like the rest of the panel.
 - Videos: people or things that pass in front of the car get the wrap drawn over them. Only the first minute is used, and
-  making it takes a few times as long as the video.
+  making it takes a little longer than the video on a computer, and more on a phone.
 - Motorbikes don't work.
 
 ---
@@ -116,7 +119,7 @@ Useful options for `fit`:
 6. **Follow.** About 150 small patches are tracked from frame to frame and tied to places on the car and the ground.
    A map that corrects itself keeps the wrap from drifting (`track.ts`, `map.ts`). In a video file the car is also found
    anew about once a second, and any drift by then is taken back out over the frames in between (`src/video/follow.ts`).
-   The browser's own encoder makes the pictures of the new file; the sound is copied over untouched (`src/video/mp4.ts`).
+   The browser's own decoder and encoder read and make the pictures (`stream.ts`, `save.ts`); the sound is copied over untouched (`src/video/mp4.ts`).
 
 ### Tests
 

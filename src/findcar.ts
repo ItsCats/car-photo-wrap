@@ -30,25 +30,53 @@ export class FinderMemoryError extends Error {
 }
 
 const SIZE = 320;
-let worker: Worker | null = null;
+/** Usually one; a video keeps several busy. */
+interface Helper {
+  worker: Worker;
+  jobs: number;
+}
+let crew: Helper[] = [];
+let most = 1;
+/** The model is on this device: more helpers don't each fetch it. */
+let warm = false;
 let seq = 0;
 const waiting = new Map<number, (e: Error) => void>();
 
+/** How many pictures may be looked at at the same time. Each takes about 60 MB while it lasts. */
+export function carFinders(n: number): void {
+  most = Math.max(1, n);
+  for (const h of crew.slice(most)) if (!h.jobs) h.worker.terminate();
+  crew = crew.filter((h, i) => i < most || h.jobs);
+}
+
 function giveUp(why: string): void {
-  worker?.terminate();
-  worker = null;
+  crew.forEach((h) => h.worker.terminate());
+  crew = [];
   const all = [...waiting.values()];
   waiting.clear();
   all.forEach((no) => no(new Error(why)));
 }
 
-function get(): Worker {
-  if (worker) return worker;
-  worker = new Worker(new URL('./findcar.worker.ts', import.meta.url), { type: 'module' });
+function get(): Helper {
+  const free = [...crew].sort((a, b) => a.jobs - b.jobs)[0];
+  return free && (!free.jobs || crew.length >= most || !warm) ? free : add();
+}
+
+function add(): Helper {
+  const worker = new Worker(new URL('./findcar.worker.ts', import.meta.url), { type: 'module' });
   const fail = () => giveUp('The car finder could not start.');
   worker.addEventListener('error', fail);
   worker.addEventListener('messageerror', fail);
-  return worker;
+  const h = { worker, jobs: 0 };
+  crew.push(h);
+  return h;
+}
+
+const abs = (f: FinderFiles): FinderFiles => ({ modelUrl: new URL(f.modelUrl, document.baseURI).href, wasmUrl: new URL(f.wasmUrl, document.baseURI).href });
+/** Gets every helper ready, so none has to load when it is needed. The very first time only one: the others would each fetch the model. */
+export function readyFinders(files: FinderFiles): void {
+  while (crew.length < (warm ? most : 1)) add();
+  crew.forEach((h) => h.worker.postMessage({ files: abs(files) }));
 }
 
 /** `part`: look only at this part of the picture, so closer. `progress`: percent of the model fetched, the first time. */
@@ -59,12 +87,15 @@ export async function findCar(src: HTMLCanvasElement, files: FinderFiles, progre
   x.imageSmoothingQuality = 'high';
   x.drawImage(src, part.x * src.width, part.y * src.height, part.w * src.width, part.h * src.height, 0, 0, SIZE, SIZE);
   const bitmap = await createImageBitmap(c);
-  const w = get();
+  const helper = get();
+  const w = helper.worker;
+  helper.jobs++;
   const id = ++seq;
   return new Promise((ok, no) => {
     const end = () => {
       w.removeEventListener('message', on);
       waiting.delete(id);
+      helper.jobs--;
     };
     const on = (e: MessageEvent) => {
       const m = e.data;
@@ -74,17 +105,19 @@ export async function findCar(src: HTMLCanvasElement, files: FinderFiles, progre
         return;
       }
       end();
-      if (m.type === 'done') ok({ mask: m.mask, size: m.size });
+      if (m.type === 'done') {
+        warm = true;
+        ok({ mask: m.mask, size: m.size });
+      }
       else {
         no(m.memory ? new FinderMemoryError() : new Error(m.message));
         // the engine can't be started twice in one worker: the next try gets a new one
-        if (worker === w) giveUp('The car finder was stopped.');
+        if (crew.includes(helper)) giveUp('The car finder was stopped.');
       }
     };
     waiting.set(id, no);
     w.addEventListener('message', on);
-    const abs = (u: string) => new URL(u, document.baseURI).href;
-    w.postMessage({ id, bitmap, files: { modelUrl: abs(files.modelUrl), wasmUrl: abs(files.wasmUrl) } }, [bitmap]);
+    w.postMessage({ id, bitmap, files: abs(files) }, [bitmap]);
   });
 }
 

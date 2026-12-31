@@ -47,7 +47,8 @@ function start(id: number, files: FinderFiles) {
   ready ??= (async () => {
     const [ort, model] = await Promise.all([import('onnxruntime-web/wasm') as unknown as Promise<Ort>, download(id, files.modelUrl)]);
     ort.env.wasm.wasmPaths = { wasm: files.wasmUrl };
-    ort.env.wasm.numThreads = 1; // one thread: about a second, and no special headers needed on the site
+    // several threads where the site allows it (it needs two special headers); one takes about a second a picture
+    ort.env.wasm.numThreads = self.crossOriginIsolated && !/iPhone|iPad|Android/.test(navigator.userAgent) ? Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 2)) : 1;
     return { ort, session: await ort.InferenceSession.create(model, { executionProviders: ['wasm'], enableCpuMemArena: false, enableMemPattern: false }) };
   })();
   ready.catch(() => {
@@ -56,8 +57,13 @@ function start(id: number, files: FinderFiles) {
   return ready;
 }
 
-self.onmessage = async (e: MessageEvent<{ id: number; bitmap: ImageBitmap; files: FinderFiles }>) => {
+self.onmessage = async (e: MessageEvent<{ id: number; bitmap?: ImageBitmap; files: FinderFiles }>) => {
   const { id, bitmap, files } = e.data;
+  if (!bitmap) {
+    // only to be ready
+    await start(0, files).catch(() => undefined);
+    return;
+  }
   try {
     const { ort, session } = await start(id, files);
     const c = new OffscreenCanvas(SIZE, SIZE);

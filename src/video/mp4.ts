@@ -57,10 +57,23 @@ export interface Sound {
   late: number;
 }
 
+/** The pictures as they are stored: what the browser's decoder needs to give them one after the other. */
+export interface Film {
+  codec: string;
+  /** The decoder's own description (`avcC` or `hvcC`). */
+  setup: Bytes;
+  /** In the order they are decoded. `time`: when it is shown, in microseconds. */
+  pieces: { at: number; size: number; time: number; key: boolean }[];
+  /** How far a phone was turned: quarter turns clockwise. */
+  turns: 0 | 1 | 2 | 3;
+}
+
 export interface VideoInfo {
   /** Pictures a second, or null when the file doesn't say. */
   fps: number | null;
   sound: Sound | null;
+  /** Null for kinds of video this doesn't read; the browser's player may still show them. */
+  film: Film | null;
 }
 
 /** The file's table of contents, wherever it is, without reading the rest. */
@@ -93,6 +106,51 @@ const list32 = (b: Bytes | undefined, from: number, step: number, n: number) => 
   return Array.from({ length: Math.max(0, Math.min(n, Math.floor((b.length - from - 4) / step) + 1)) }, (_, i) => v.getUint32(from + i * step));
 };
 
+/** Where every sample of a track is in the file, and how long each lasts. */
+function samples(table: Box[]): { at: number; size: number; ticks: number }[] {
+  const get = (type: string) => table.find((q) => q.type === type)?.data;
+  const count = (b: Bytes | undefined, at = 4) => (b ? view(b).getUint32(at) : 0);
+  const stsz = get('stsz');
+  const n = count(stsz, 8);
+  if (!stsz || !n) return [];
+  const same = count(stsz, 4);
+  const sizes = same ? new Array<number>(n).fill(same) : list32(stsz, 12, 4, n);
+  const stts = get('stts');
+  const runs = list32(stts, 8, 8, count(stts));
+  const lengths = list32(stts, 12, 8, count(stts));
+  const ticks = runs.flatMap((r, i) => new Array<number>(Math.min(r, n)).fill(lengths[i]));
+  const co64 = get('co64');
+  const chunks = co64 ? Array.from({ length: count(co64) }, (_, i) => Number(view(co64).getBigUint64(8 + i * 8))) : list32(get('stco'), 8, 4, count(get('stco')));
+  const stsc = get('stsc');
+  const firsts = list32(stsc, 8, 12, count(stsc));
+  const each = list32(stsc, 12, 12, count(stsc));
+  const out: { at: number; size: number; ticks: number }[] = [];
+  for (let c = 0, q = 0, i = 0; c < chunks.length && i < n; c++) {
+    while (q + 1 < firsts.length && firsts[q + 1] <= c + 1) q++;
+    for (let k = 0, at = chunks[c]; k < each[q] && i < n; k++, i++) {
+      out.push({ at, size: sizes[i], ticks: ticks[i] ?? ticks[ticks.length - 1] ?? 0 });
+      at += sizes[i];
+    }
+  }
+  return out;
+}
+
+/** The edit list: how much of the start isn't shown or heard, in the track's ticks, and how late it begins, in seconds. */
+function edit(track: Box[], movieScale: number): { skip: number; late: number } {
+  let late = 0;
+  const elst = inside(track, 'edts', 'elst');
+  if (elst) {
+    const e = view(elst);
+    const wide = elst[0] === 1;
+    for (let i = 0, o = 8; i < e.getUint32(4); i++, o += wide ? 20 : 12) {
+      const time = wide ? Number(e.getBigInt64(o + 8)) : e.getInt32(o + 4);
+      if (time >= 0) return { skip: time, late };
+      late += (wide ? Number(e.getBigUint64(o)) : e.getUint32(o)) / movieScale;
+    }
+  }
+  return { skip: 0, late };
+}
+
 function readSound(track: Box[], movieScale: number): Sound | null {
   const mdhd = inside(track, 'mdia', 'mdhd');
   const stbl = inside(track, 'mdia', 'minf', 'stbl');
@@ -106,53 +164,64 @@ function readSound(track: Box[], movieScale: number): Sound | null {
   const rest = boxes(kind.data, 28 + (version === 1 ? 16 : version === 2 ? 36 : 0));
   const setup = inside(rest, 'esds') ?? inside(rest, 'wave', 'esds');
   if (!setup) return null;
-  const get = (type: string) => table.find((q) => q.type === type)?.data;
-  const count = (b: Bytes | undefined, at = 4) => (b ? view(b).getUint32(at) : 0);
-  const stsz = get('stsz');
-  const n = count(stsz, 8);
-  if (!stsz || !n) return null;
-  const same = count(stsz, 4);
-  const sizes = same ? new Array<number>(n).fill(same) : list32(stsz, 12, 4, n);
-  const stts = get('stts');
-  const runs = list32(stts, 8, 8, count(stts));
-  const lengths = list32(stts, 12, 8, count(stts));
-  const ticks = runs.flatMap((r, i) => new Array<number>(Math.min(r, n)).fill(lengths[i]));
-  const co64 = get('co64');
-  const chunks = co64 ? Array.from({ length: count(co64) }, (_, i) => Number(view(co64).getBigUint64(8 + i * 8))) : list32(get('stco'), 8, 4, count(get('stco')));
-  const stsc = get('stsc');
-  const firsts = list32(stsc, 8, 12, count(stsc));
-  const each = list32(stsc, 12, 12, count(stsc));
-  const pieces: Sound['pieces'] = [];
-  for (let c = 0, r = 0, i = 0; c < chunks.length && i < n; c++) {
-    while (r + 1 < firsts.length && firsts[r + 1] <= c + 1) r++;
-    for (let q = 0, at = chunks[c]; q < each[r] && i < n; q++, i++) {
-      pieces.push({ at, size: sizes[i], ticks: ticks[i] ?? 1024 });
-      at += sizes[i];
-    }
-  }
+  const pieces = samples(table);
   const scale = view(mdhd).getUint32(mdhd[0] === 1 ? 20 : 12);
-  // the edit list: how much of the start is only there to warm the decoder up, and a pause before it
-  let skip = 0;
-  let late = 0;
-  const elst = inside(track, 'edts', 'elst');
-  if (elst) {
-    const e = view(elst);
-    const wide = elst[0] === 1;
-    for (let i = 0, o = 8; i < e.getUint32(4); i++, o += wide ? 20 : 12) {
-      const time = wide ? Number(e.getBigInt64(o + 8)) : e.getInt32(o + 4);
-      if (time >= 0) {
-        skip = time;
-        break;
-      }
-      late += (wide ? Number(e.getBigUint64(o)) : e.getUint32(o)) / movieScale;
-    }
-  }
+  const { skip, late } = edit(track, movieScale);
   return pieces.length && scale ? { scale, channels: v.getUint16(16), rate: scale, setup: setup.slice(), pieces, skip, late } : null;
+}
+
+const hex = (n: number, digits = 2) => n.toString(16).toUpperCase().padStart(digits, '0');
+/** The codec's full name, which says how demanding the video is. */
+function codecOf(kind: string, setup: Bytes): string {
+  if (kind.startsWith('avc')) return `${kind}.${hex(setup[1])}${hex(setup[2])}${hex(setup[3])}`;
+  // HEVC, as iPhones record: profile, what it is compatible with (bits reversed), tier and level, constraints
+  const space = ['', 'A', 'B', 'C'][setup[1] >> 6];
+  let fits = 0;
+  for (let i = 0, v = view(setup).getUint32(2); i < 32; i++) if (v & (1 << i)) fits |= 1 << (31 - i);
+  const limits = [...setup.subarray(6, 12)];
+  while (limits.length && !limits[limits.length - 1]) limits.pop();
+  return [kind, `${space}${setup[1] & 31}`, (fits >>> 0).toString(16).toUpperCase(), `${setup[1] & 32 ? 'H' : 'L'}${setup[12]}`, ...limits.map((n) => n.toString(16).toUpperCase())].join('.');
+}
+
+function readFilm(track: Box[], movieScale: number): Film | null {
+  const mdhd = inside(track, 'mdia', 'mdhd');
+  const stbl = inside(track, 'mdia', 'minf', 'stbl');
+  const tkhd = inside(track, 'tkhd');
+  if (!mdhd || !stbl || !tkhd) return null;
+  const table = boxes(stbl);
+  const kind = sampleKind(table);
+  if (!kind || !/^(avc1|avc3|hvc1|hev1)$/.test(kind.kind)) return null;
+  const setup = inside(boxes(kind.data, 78), kind.kind.startsWith('avc') ? 'avcC' : 'hvcC');
+  if (!setup || setup.length < 7) return null;
+  const list = samples(table);
+  const scale = view(mdhd).getUint32(mdhd[0] === 1 ? 20 : 12);
+  if (!list.length || !scale) return null;
+  const { skip, late } = edit(track, movieScale);
+  const get = (type: string) => table.find((q) => q.type === type)?.data;
+  const stss = get('stss');
+  const keys = stss && new Set(list32(stss, 8, 4, view(stss).getUint32(4)));
+  const ctts = get('ctts');
+  const later: number[] = [];
+  if (ctts) {
+    const v = view(ctts);
+    for (let i = 0; i < v.getUint32(4) && later.length < list.length; i++) for (let k = v.getUint32(8 + i * 8), by = v.getInt32(12 + i * 8); k > 0 && later.length < list.length; k--) later.push(by);
+  }
+  let now = 0;
+  const pieces = list.map((p, i) => {
+    const time = Math.round(((now + (later[i] ?? 0) - skip) / scale + late) * 1e6);
+    now += p.ticks;
+    return { at: p.at, size: p.size, time, key: !keys || keys.has(i + 1) };
+  });
+  const m = view(tkhd);
+  const o = tkhd[0] === 1 ? 52 : 40;
+  const [a, b, c, d] = [m.getInt32(o), m.getInt32(o + 4), m.getInt32(o + 12), m.getInt32(o + 16)].map((v) => Math.round(v / 65536));
+  const turns = a === 1 && d === 1 ? 0 : b === 1 && c === -1 ? 1 : a === -1 && d === -1 ? 2 : b === -1 && c === 1 ? 3 : null;
+  return turns === null ? null : { codec: codecOf(kind.kind, setup), setup: setup.slice(), pieces, turns };
 }
 
 /** What an MP4 or MOV file says about itself. Other kinds of video give nulls. */
 export async function videoInfo(file: Blob): Promise<VideoInfo> {
-  const none: VideoInfo = { fps: null, sound: null };
+  const none: VideoInfo = { fps: null, sound: null, film: null };
   try {
     const moov = await contents(file);
     const mvhd = moov && inside(moov, 'mvhd');
@@ -175,6 +244,7 @@ export async function videoInfo(file: Blob): Promise<VideoInfo> {
         const pictures = runs.reduce((a, b) => a + b, 0);
         const ticks = runs.reduce((a, b, i) => a + b * lengths[i], 0);
         if (pictures > 1 && ticks) out.fps = (pictures * scale) / ticks;
+        out.film = readFilm(track, movieScale);
       }
     }
     return out;
