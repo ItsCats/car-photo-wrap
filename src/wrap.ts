@@ -1,6 +1,6 @@
 /**
- * The whole thing in three calls: `fit` finds the car in a photo and lines the 3D model up with it, `draw` puts the wrap
- * on with the photo's own light, `follow` keeps it on the car in a live video.
+ * The whole thing in a few calls: `fit` finds the car in a photo and lines the 3D model up with it, `draw` puts the wrap
+ * on with the photo's own light, `video` does both for a whole video file, `follow` keeps it on in the live camera.
  */
 import type * as THREE from 'three';
 import { around, autoFit, cornerOf, inPlace, tyresSeen, type Mask } from './autofit';
@@ -12,6 +12,7 @@ import { lightOf, readLight, type Light } from './light';
 import { runLive, type LiveNews, type LiveRun } from './live';
 import { dolly, type Corner, type Pose } from './pose';
 import { createPhotoScene, type PhotoScene } from './scene';
+import { wrapVideo, type WrappedVideo } from './video/video';
 
 export interface FitOptions {
   /** The lens in px, when the photo file tells it (see `focal35` and `focalPx`). */
@@ -62,6 +63,14 @@ export interface FollowOptions extends DrawOptions {
   onNews?: (news: LiveNews) => void;
 }
 
+export interface VideoOptions {
+  /** The real car is another model than the 3D one: it may be stretched to fit. */
+  stretch?: boolean;
+  /** 0..1, for the following; saving has its own. */
+  onProgress?: (share: number) => void;
+  signal?: AbortSignal;
+}
+
 export interface PhotoWrap {
   /** The low-level drawing, for erasing parts and reading what is where. */
   scene: PhotoScene;
@@ -71,7 +80,9 @@ export interface PhotoWrap {
   fit(photo: HTMLCanvasElement, o?: FitOptions): Promise<PhotoFit | null>;
   /** The photo with the wrap on. The same canvas is used every time. */
   draw(photo: HTMLCanvasElement, fit: PhotoFit, o?: DrawOptions): HTMLCanvasElement;
-  /** Keeps the wrap on the car in a video, from a frame of it that was fitted. Call `stop()` on what comes back. */
+  /** Follows the car through a video file. Null when no car is found in it. Call `close()` on what comes back. */
+  video(file: Blob, o?: VideoOptions): Promise<WrappedVideo | null>;
+  /** Keeps the wrap on the car in a live video, from a frame of it that was fitted. Call `stop()` on what comes back. */
   follow(video: HTMLVideoElement, frame: HTMLCanvasElement, fit: PhotoFit, o?: FollowOptions): LiveRun;
   dispose(): void;
 }
@@ -127,10 +138,20 @@ export function createPhotoWrap(renderer: THREE.WebGLRenderer, car: Car, finder:
     return scene.canvas;
   };
 
-  return {
+  const self: PhotoWrap = {
     scene,
     setArt: (art) => scene.setArt(art),
     draw,
+    video: (file, o = {}) =>
+      wrapVideo(file, {
+        ...o,
+        scene,
+        bounds: car.bounds,
+        body: car.body,
+        wheels: car.wheels,
+        find: (picture) => findCar(picture, finder),
+        fit: (picture, { lens }) => self.fit(picture, { lens, stretch: o.stretch, signal: o.signal }),
+      }),
     async fit(photo, o = {}) {
       const W = photo.width;
       const H = photo.height;
@@ -220,4 +241,5 @@ export function createPhotoWrap(renderer: THREE.WebGLRenderer, car: Car, finder:
     },
     dispose: () => scene.dispose(),
   };
+  return self;
 }

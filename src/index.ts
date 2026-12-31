@@ -1,4 +1,7 @@
-export { createPhotoWrap, type DrawOptions, type FitOptions, type FollowOptions, type PhotoFit, type PhotoWrap } from './wrap';
+export { createPhotoWrap, type DrawOptions, type FitOptions, type FollowOptions, type PhotoFit, type PhotoWrap, type VideoOptions } from './wrap';
+export { MOST_SECONDS, type Settings, type WrappedVideo } from './video/video';
+export { canSaveVideo } from './video/save';
+export { VideoError } from './video/reader';
 export { readCar, type Car, type CarOptions, type CarPiece } from './car';
 export { findCar, FinderMemoryError, stopCarFinder, type FinderFiles, type Found, type Part } from './findcar';
 export { focal35, focalPx } from './exif';

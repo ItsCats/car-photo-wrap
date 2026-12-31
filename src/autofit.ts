@@ -515,3 +515,6 @@ export function tyresSeen(gray: Uint8Array, w: number, h: number, pose: Pose, wh
   });
   return shares.length ? 0.65 * Math.min(...shares) + (0.35 * shares.reduce((a, b) => a + b, 0)) / shares.length : 0.5;
 }
+
+/** Pulls a line-up that is already close onto another picture's mask, keeping its lens and stretch. Null when they don't meet. */
+export const refit = (o: Pick<AutoFitInput, 'mask' | 'edges' | 'look' | 'bounds'>, from: Pose, bend?: Bend): AutoFit | null => pull({ ...o, focalPx: from.f }, from, from.f, bend);
