@@ -4,34 +4,59 @@
   --quiet: light-dark(#54606d, #a4afba);
   --page: light-dark(#e9edf0, #141a21);
   --control: light-dark(#ffffff, #232c36);
-  --line: light-dark(#b7c1ca, #46525e);
+  --line: light-dark(#8995a0, #5d6a77);
   --strong: light-dark(#0b6b66, #58d1c6);
+  --on-strong: light-dark(#ffffff, #0c1c1b);
+  --red: light-dark(#c4202a, #ff7a80);
+  --blue: light-dark(#155fa3, #74b8f5);
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
-main { display: grid; min-height: 100dvh; }
-.stage { position: relative; background: #0c1015; display: grid; place-items: center; min-height: 45dvh; }
-canvas { display: block; max-width: 100%; max-height: 100dvh; }
-#status { position: absolute; left: 16px; bottom: 16px; margin: 0; padding: 6px 12px; background: #0c1015d9; color: #fff; border-radius: 4px; }
+main { display: grid; }
+.stage { position: relative; background: #0c1015; display: grid; place-items: center; min-height: 48dvh; }
+.stage > canvas { display: block; max-width: 100%; max-height: 100dvh; }
+.stage.light { background: #dfe4e8; }
+#carStage { width: 100%; height: 100%; min-height: 48dvh; position: relative; touch-action: none; }
+#carStage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#status { position: absolute; left: 12px; right: 12px; bottom: 12px; width: fit-content; margin: 0; padding: 6px 12px; background: #0c1015e6; color: #fff; border-radius: 4px; }
 #status:empty { display: none; }
-section { padding: 24px 20px 40px; max-width: 34rem; }
+section { padding: 24px 20px 40px; max-width: 36rem; }
 h1 { font-size: 1.6rem; line-height: 1.2; margin: 0 0 12px; text-wrap: balance; }
-p { margin: 0 0 16px; }
-.row { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
-.row[hidden] { display: none; }
+h1:focus { outline: none; }
+h2 { font-size: 1.1rem; margin: 28px 0 8px; }
+p { margin: 0 0 14px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
 button { font: inherit; min-height: 44px; padding: 8px 16px; color: var(--ink); background: var(--control); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
 button:hover:not(:disabled) { border-color: var(--strong); }
 button:disabled { opacity: 0.5; cursor: default; }
+button.go, #ownCar, #pick { background: var(--strong); border-color: var(--strong); color: var(--on-strong); }
 :focus-visible { outline: 3px solid var(--strong); outline-offset: 2px; }
-.check { display: block; margin: 0 0 16px; }
+details { margin: 0 0 14px; }
+summary { cursor: pointer; padding: 8px 0; }
+.check { display: flex; gap: 10px; align-items: flex-start; margin: 0 0 14px; }
+.check input { margin-top: 5px; }
+.marks label { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; background: var(--control); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
+.marks label:has(:checked) { border-color: var(--strong); box-shadow: inset 0 0 0 1px var(--strong); }
+.length { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; margin: 0 0 4px; }
+.length input { font: inherit; width: 6rem; min-height: 44px; padding: 8px; color: var(--ink); background: var(--control); border: 1px solid var(--line); border-radius: 4px; }
+#checkNote { color: var(--red); }
+#checkNote:empty { display: none; }
+.red { color: var(--red); }
+.blue { color: var(--blue); }
 fieldset { border: 0; padding: 0; margin: 0 0 24px; }
 fieldset:disabled { opacity: 0.5; }
 fieldset label { display: grid; grid-template-columns: 11rem 1fr; align-items: center; gap: 8px; min-height: 44px; }
-input[type='range'], input[type='checkbox'] { accent-color: var(--strong); }
+input[type='range'], input[type='checkbox'], input[type='radio'] { accent-color: var(--strong); }
 a { color: var(--strong); }
 .small { font-size: 0.85rem; color: var(--quiet); }
+.drop .stage { outline: 4px dashed var(--strong); outline-offset: -8px; }
+@media (max-width: 899px) {
+  .stage { position: sticky; top: 0; z-index: 1; min-height: 0; }
+  .stage > canvas { max-height: 46dvh; }
+  #carStage { height: 46dvh; min-height: 0; }
+}
 @media (min-width: 900px) {
-  main { grid-template-columns: 1fr 26rem; }
+  main { grid-template-columns: 1fr 27rem; }
   .stage { height: 100dvh; position: sticky; top: 0; }
-  section { align-self: center; }
 }

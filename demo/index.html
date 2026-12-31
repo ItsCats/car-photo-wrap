@@ -3,45 +3,87 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>car-photo-wrap demo</title>
-    <meta name="description" content="Pick a photo of a car and see a wrap on it. Everything runs in your browser." />
+    <title>See a wrap on a photo of your car</title>
+    <meta name="description" content="Open a photo of a car, and a 3D model of it if you have one, and see a wrap on it. Free, open source, and nothing is uploaded." />
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="./style.css" />
   </head>
   <body>
     <main>
       <div class="stage">
-        <canvas id="view" width="1800" height="1200" role="img" aria-label="A grey car on a road"></canvas>
-        <p id="status" role="status">Loading the 3D car</p>
+        <canvas id="view" width="1728" height="1152" role="img" aria-label="A car"></canvas>
+        <div id="carStage" hidden></div>
+        <p id="status" role="status">Loading the sample car</p>
       </div>
-      <section>
-        <h1>See a wrap on a photo of a car</h1>
-        <p>The photo stays on this device. The first run fetches the car finder (about 5 MB) and its runtime.</p>
+
+      <section id="main">
+        <h1>See a wrap on a photo of your car</h1>
+        <p>Your files stay on this device. Nothing is uploaded, and <a href="https://github.com/ItsCats/car-photo-wrap">the code is public</a>, so anyone can check.</p>
+
+        <h2>1. The 3D car</h2>
+        <p id="carName"></p>
         <div class="row">
-          <button id="sample" disabled>Use the sample photo</button>
+          <button id="ownCar" disabled>Use your own 3D car</button>
+          <button id="sampleCar" hidden>Back to the Mustang</button>
+          <input id="carFile" type="file" multiple hidden />
+        </div>
+        <details>
+          <summary>Where do I get a 3D model of my car?</summary>
+          <p>
+            Search for your car on <a href="https://sketchfab.com/search?features=downloadable&amp;q=car&amp;type=models">Sketchfab</a>
+            and download the GLB version. Pick one where the paint, windows and lights are separate parts. FBX, OBJ, glTF and
+            the ZIP they come in work too. No model? Skip this and tick the box below.
+          </p>
+        </details>
+
+        <h2>2. The photo</h2>
+        <div class="row">
           <button id="pick" disabled>Choose a photo</button>
           <button id="live" disabled>Use the camera</button>
+          <button id="sample" disabled>Sample photo</button>
           <input id="file" type="file" accept="image/*" hidden />
         </div>
-        <label class="check"><input id="other" type="checkbox" /> The car in my photo isn't a Mustang (stretch the 3D car to fit)</label>
+        <label class="check"><input id="other" type="checkbox" /><span>The car in my photo is a different model than the 3D car, so stretch it to fit</span></label>
         <div id="which" class="row" hidden></div>
+
+        <h2>3. The wrap</h2>
         <fieldset id="after" disabled>
           <label>Brightness <input id="gain" type="range" min="0.4" max="1.8" step="0.01" value="1" /></label>
           <label>Light from the photo <input id="keep" type="range" min="0" max="1" step="0.01" value="1" /></label>
           <div class="row">
-            <button id="compare" type="button">Hold to see it without the wrap</button>
             <button id="save" type="button">Save the picture</button>
+            <button id="compare" type="button">Hold to see it without the wrap</button>
           </div>
         </fieldset>
-        <p class="more">
-          This is the engine behind "See it on your car" on <a href="https://itashawraps.com">itashawraps.com</a>, a free
-          tool where you design a full wrap for 23 cars and bikes, see it in 3D and get print files.
+
+        <p>
+          <a href="https://itashawraps.com">Design your own wrap at itashawraps.com</a>. It's free, and this is the code behind
+          "See it on your car" there.
         </p>
-        <p class="small">
-          3D car: "Ford Mustang GT 2019" by broawz.n.nove
-          (<a href="https://sketchfab.com/3d-models/ford-mustang-gt-2019-5b737fd21a5f432080ee32b12cf26a37">Sketchfab</a>), CC BY 4.0, modified.
-          Sample photo: a rendering of that car in a Poly Haven scene (CC0).
-        </p>
+        <p class="small" id="credit"></p>
+      </section>
+
+      <section id="check" hidden>
+        <h1 id="checkTitle" tabindex="-1">Does your car look right?</h1>
+        <p>The arrow should point at the front of the car.</p>
+        <div class="row">
+          <button id="otherEnd">The front is at the other end</button>
+          <button id="quarter">Quarter turn</button>
+          <button id="tip">Tip it over</button>
+        </div>
+        <p><b class="red">Red</b> gets the wrap and <b class="blue">blue</b> is a window. If a part has the wrong color, pick what it should be, then tap it on the car.</p>
+        <div class="row marks" role="radiogroup" aria-label="What a tapped part should be">
+          <label><input type="radio" name="mark" value="paint" checked /> Body paint</label>
+          <label><input type="radio" name="mark" value="glass" /> Window</label>
+          <label><input type="radio" name="mark" value="rest" /> Neither</label>
+        </div>
+        <label class="length">Length, bumper to bumper <span><input id="length" type="text" autocomplete="off" /> meters</span></label>
+        <p class="small">A guess is fine for a photo. You can also type feet, like 15'6".</p>
+        <p id="checkNote" role="alert"></p>
+        <div class="row">
+          <button id="useCar" class="go">Use this car</button>
+          <button id="cancelCar">Cancel</button>
+        </div>
       </section>
     </main>
     <script type="module" src="./main.ts"></script>
