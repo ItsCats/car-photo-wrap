@@ -1,0 +1,27 @@
+{
+  "name": "car-photo-wrap",
+  "version": "0.1.0",
+  "description": "Finds the car in a photo, lines a 3D model up with it and draws a vinyl wrap onto it, with the photo's own light. Runs entirely in the browser.",
+  "license": "AGPL-3.0-or-later",
+  "private": true,
+  "type": "module",
+  "homepage": "https://itashawraps.com",
+  "repository": { "type": "git", "url": "git+https://github.com/ItsCats/car-photo-wrap.git" },
+  "exports": { ".": "./src/index.ts" },
+  "scripts": {
+    "demo": "vite demo",
+    "build:demo": "vite build demo",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": { "onnxruntime-web": "^1.31.1" },
+  "peerDependencies": { "three": ">=0.180.0" },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/three": "^0.187.0",
+    "three": "^0.187.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
+  }
+}
