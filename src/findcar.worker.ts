@@ -5,6 +5,9 @@
  */
 import type * as OrtNs from 'onnxruntime-web';
 import type { FinderFiles } from './findcar';
+import { installRoomyMemory } from './memory';
+
+installRoomyMemory();
 
 const SIZE = 320;
 const CACHE = 'car-photo-wrap-v1';
@@ -75,7 +78,8 @@ self.onmessage = async (e: MessageEvent<{ id: number; bitmap: ImageBitmap; files
     const mask = Float32Array.from(out[session.outputNames[0]].data as Float32Array);
     post({ type: 'done', id, mask, size: SIZE }, [mask.buffer]);
   } catch (err) {
-    post({ type: 'error', id, message: (err as Error).message });
+    const text = (err as Error).message;
+    post({ type: 'error', id, message: text, memory: err instanceof RangeError || /out of memory|memory access|allocation/i.test(text) });
   } finally {
     bitmap.close();
   }

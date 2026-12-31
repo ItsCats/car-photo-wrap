@@ -3,7 +3,7 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import wasmUrl from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url';
 import modelUrl from '../models/u2netp.onnx?url';
-import { closeCamera, createPhotoWrap, focal35, focalPx, LIVE_LENS, liveSupported, openCamera, readCar, stopCarFinder, type Car, type Corner, type FitOptions, type LiveRun, type PhotoFit, type PhotoWrap } from '../src/index';
+import { closeCamera, createPhotoWrap, FinderMemoryError, focal35, focalPx, LIVE_LENS, liveSupported, openCamera, readCar, stopCarFinder, type Car, type Corner, type FitOptions, type LiveRun, type PhotoFit, type PhotoWrap } from '../src/index';
 import { drawArt, type Sheet } from './art';
 import { $, breathe, say } from './dom';
 import { MUSTANG } from './mustang';
@@ -116,7 +116,7 @@ async function find(more: FitOptions = {}): Promise<boolean> {
   } catch (e) {
     if (mine === job) {
       console.warn(e);
-      say(`That didn't work: ${(e as Error).message}`);
+      say(e instanceof FinderMemoryError ? 'There is too little memory free for the car finder. Close some tabs and other apps, then try the photo again.' : `That didn't work: ${(e as Error).message}`);
     }
     return false;
   }

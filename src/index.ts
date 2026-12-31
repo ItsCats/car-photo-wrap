@@ -1,6 +1,6 @@
 export { createPhotoWrap, type DrawOptions, type FitOptions, type FollowOptions, type PhotoFit, type PhotoWrap } from './wrap';
 export { readCar, type Car, type CarOptions, type CarPiece } from './car';
-export { findCar, stopCarFinder, type FinderFiles, type Found, type Part } from './findcar';
+export { findCar, FinderMemoryError, stopCarFinder, type FinderFiles, type Found, type Part } from './findcar';
 export { focal35, focalPx } from './exif';
 export { cameraGone, closeCamera, LIVE_LENS, liveSupported, openCamera, type LiveNews, type LiveRun } from './live';
 export { readLight, type Light } from './light';

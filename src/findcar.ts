@@ -22,6 +22,13 @@ export interface Found {
   size: number;
 }
 
+/** The device didn't have the memory for the finder. Closing other tabs or apps helps. */
+export class FinderMemoryError extends Error {
+  constructor() {
+    super('This device has too little free memory for the car finder right now.');
+  }
+}
+
 const SIZE = 320;
 let worker: Worker | null = null;
 let seq = 0;
@@ -68,7 +75,11 @@ export async function findCar(src: HTMLCanvasElement, files: FinderFiles, progre
       }
       end();
       if (m.type === 'done') ok({ mask: m.mask, size: m.size });
-      else no(new Error(m.message));
+      else {
+        no(m.memory ? new FinderMemoryError() : new Error(m.message));
+        // the engine can't be started twice in one worker: the next try gets a new one
+        if (worker === w) giveUp('The car finder was stopped.');
+      }
     };
     waiting.set(id, no);
     w.addEventListener('message', on);
