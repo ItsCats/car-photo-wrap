@@ -230,24 +230,27 @@ export async function followCar(o: FollowInput): Promise<VideoPath | null> {
   const lineUp = async (still: HTMLCanvasElement, found: { mask: Float32Array; size: number }, guess: Pose | null): Promise<{ pose: Pose; match: number; light: Light | null } | null> => {
     const mask: Mask = inPlace({ x: 0, y: 0, w: 1, h: 1 }, found.mask, found.size, mw, mh);
     const input = { mask, edges: edgeMap(glance.grey(still, mw, mh), mw, mh), look, bounds };
+    // the tracker learns the lens better the closer the camera gets: the check keeps what it knows by now (the first guess
+    // put back in without moving the camera made the car a size too big)
+    const lens = guess?.f ?? f;
     let got = guess && refit(input, scaled(guess, mk), bend);
     if (!got || got.match < GOOD) {
       const dw = Math.min(960, w);
       const dh = Math.round((h * dw) / w);
       const dim = glance.grey(still, dw, dh);
       const wheels = (p: Pose) => tyresSeen(dim, dw, dh, scaled(p, dw / mw), o.wheels.filter((q) => q[2] > 0 === p.c[2] > 0), (q) => bendPoint(q, body, bend));
-      const fresh = await autoFit({ ...input, wheels, focalPx: f * mk, pause: async () => (await breathe(), !o.signal?.aborted) });
+      const fresh = await autoFit({ ...input, wheels, focalPx: lens * mk, pause: async () => (await breathe(), !o.signal?.aborted) });
       if (fresh && fresh.match > (got?.match ?? 0) + 0.02) got = fresh;
     }
     if (!got || got.match < GOOD) return null;
-    let pose = scaled({ ...got.pose, f: f * mk }, 1 / mk);
+    let pose = scaled({ ...got.pose, f: lens * mk }, 1 / mk);
     const rgba = glance.rgba(still, ew, eh);
     if (!o.stretch) {
       const grey = Uint8Array.from({ length: ew * eh }, (_, i) => (rgba[i * 4] * 77 + rgba[i * 4 + 1] * 151 + rgba[i * 4 + 2] * 28) >> 8);
-      const s = snapToEdges(edgeMap(grey, ew, eh), scaled(pose, ek), (p) => look(p, ew, eh), { focalPx: f * ek, reach: [0.014, 0.004], rounds: 6 });
+      const s = snapToEdges(edgeMap(grey, ew, eh), scaled(pose, ek), (p) => look(p, ew, eh), { focalPx: lens * ek, reach: [0.014, 0.004], rounds: 6 });
       if (s.better) pose = scaled(s.pose, 1 / ek);
     }
-    pose = { ...pose, f };
+    pose = { ...pose, f: lens };
     const s = look(scaled(pose, ek), ew, eh);
     return { pose, match: got.match, light: readLight(rgba, Uint8Array.from(s.kind, (q) => (q === 1 ? 1 : 0)), ew, eh) };
   };
