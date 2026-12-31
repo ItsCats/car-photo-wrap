@@ -44,8 +44,13 @@ export async function openVideo(file: Blob, o: { fps?: number; most?: number } =
   v.playsInline = true;
   v.preload = 'auto';
   v.src = url;
+  // in the page, though not to be seen: some phones stop a player that isn't
+  v.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
+  v.setAttribute('aria-hidden', 'true');
+  document.body.append(v);
   const close = () => {
     v.pause();
+    v.remove();
     v.removeAttribute('src');
     v.load();
     URL.revokeObjectURL(url);

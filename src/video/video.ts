@@ -28,6 +28,16 @@ export const MOST_SECONDS = 60;
 /** The longest side of the finished video, px. */
 const SIDE = 1920;
 
+/** Keeps the screen on while something runs: a phone that falls asleep stops halfway. */
+async function awake<T>(work: () => Promise<T>): Promise<T> {
+  const lock = await (navigator as Navigator & { wakeLock?: { request(kind: 'screen'): Promise<{ release(): Promise<void> }> } }).wakeLock?.request('screen').catch(() => null);
+  try {
+    return await work();
+  } finally {
+    void lock?.release().catch(() => undefined);
+  }
+}
+
 /** Null when no car could be found in it. */
 export async function wrapVideo(file: Blob, o: Omit<FollowInput, 'frames'>, most = MOST_SECONDS): Promise<WrappedVideo | null> {
   const info = await videoInfo(file);
@@ -35,7 +45,7 @@ export async function wrapVideo(file: Blob, o: Omit<FollowInput, 'frames'>, most
   let fps = info.fps && info.fps > 9 && info.fps < 130 ? info.fps : 30;
   while (fps > 31) fps /= 2;
   const frames = await openVideo(file, { fps, most });
-  const path = await followCar({ ...o, frames }).catch((e) => {
+  const path = await awake(() => followCar({ ...o, frames })).catch((e) => {
     frames.close();
     throw e;
   });
@@ -111,7 +121,7 @@ export async function wrapVideo(file: Blob, o: Omit<FollowInput, 'frames'>, most
       out.width = width;
       out.height = height + (strip ? Math.round(strip.height / 2) * 2 : 0);
       const x = out.getContext('2d')!;
-      return saveVideo({
+      return awake(() => saveVideo({
         width: out.width,
         height: out.height,
         fps: frames.fps,
@@ -124,7 +134,7 @@ export async function wrapVideo(file: Blob, o: Omit<FollowInput, 'frames'>, most
           if (strip) x.drawImage(strip, 0, height, width, out.height - height);
           return out;
         },
-      });
+      }));
     },
     close() {
       playing?.stop();

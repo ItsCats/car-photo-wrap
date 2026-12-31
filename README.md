@@ -1,9 +1,12 @@
-# See a wrap on a photo of your car
+# See a wrap on a photo or video of your car
 
 **[Open it in your browser](https://itscats.github.io/car-photo-wrap/)**. There is nothing to install and no account to make.
 
 Pick a photo of a car and it puts a vinyl wrap on it, bent over the body and lit the way your photo is. It works out by
-itself where the car is and which way it faces. You can also point your phone's camera at a car and watch the wrap stay on it.
+itself where the car is and which way it faces.
+
+It works on **videos** too: walk around your car, or film it driving, and get the same video back with the wrap on and its
+sound kept. Or point your phone's camera at a car and watch the wrap stay on it live.
 
 ![A grey Toyota GR86 in a car park, before and after: a black, teal and coral wrap follows its body](docs/real-photo.jpg)
 
@@ -19,14 +22,14 @@ shop. This is the code behind "See it on your car" there.
    and download the GLB version. FBX, OBJ, glTF and the ZIP they come in work too.
 2. Press "Use your own 3D car" and choose the file. The page works out the front, the paint and the windows. If it got a
    part wrong, tap that part on the car.
-3. Choose a photo of your car.
+3. Choose a photo or a video of your car.
 
 No 3D model? Use the Mustang that is already there, and tick the box that says your car is a different model. It gets
 stretched to fit.
 
 ## Your files stay yours
 
-Everything runs in your browser. Your photos, your camera and your 3D models are never uploaded: there is no server to
+Everything runs in your browser. Your photos, your videos, your camera and your 3D models are never uploaded: there is no server to
 send them to. You don't have to take our word for it, because all the code is here. Or test it: turn off
 your internet after the first photo and try another one. It still works.
 
@@ -42,6 +45,8 @@ your internet after the first photo and try another one. It still works.
 - Very dark or mirror-like paint. It gives little light to read, so the wrap looks flatter.
 - Cropped photos. The middle of the picture is taken as the middle of the lens.
 - Number plates and stickers on the car get covered like the rest of the panel.
+- Videos: people or things that pass in front of the car get the wrap drawn over them. Only the first minute is used, and
+  making it takes a few times as long as the video.
 - Motorbikes don't work.
 
 ---
@@ -83,6 +88,8 @@ if (fit) document.body.append(wrap.draw(photoCanvas, fit));
 - **A model you prepared yourself.** Skip step 1 and use `readCar(model, { panels: { Paint_Left: 'left' } })`, with the names
   of your materials. It should be in metres, with the wheels on the ground, the nose toward -x and the car's left side
   toward +z.
+- **A video file.** `const film = await wrap.video(file)` follows the car. Then `film.play(...)` shows it, and
+  `await film.save({ gain: 1, keep: 1, show: 1 })` gives an MP4 with the original sound. Call `film.close()` at the end.
 - **Live video.** Fit one frame, then call `wrap.follow(video, frame, fit)`. `openCamera()` starts the back camera (the page
   needs https).
 
@@ -106,8 +113,10 @@ Useful options for `fit`:
 4. **Read the light.** The photo tells the paint's colour, how bright white film would be there, and the tint of the light
    (`light.ts`).
 5. **Draw.** Each spot of the print is lit the way the paint under it is, and the reflections go back on top (`scene.ts`).
-6. **Follow.** Live, about 150 small patches are tracked from frame to frame and tied to places on the car and the ground.
-   A map that corrects itself keeps the wrap from drifting (`track.ts`, `map.ts`).
+6. **Follow.** About 150 small patches are tracked from frame to frame and tied to places on the car and the ground.
+   A map that corrects itself keeps the wrap from drifting (`track.ts`, `map.ts`). In a video file the car is also found
+   anew about once a second, and any drift by then is taken back out over the frames in between (`src/video/follow.ts`).
+   The browser's own encoder makes the pictures of the new file; the sound is copied over untouched (`src/video/mp4.ts`).
 
 ### Tests
 

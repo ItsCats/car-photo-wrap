@@ -3,7 +3,7 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import wasmUrl from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url';
 import modelUrl from '../models/u2netp.onnx?url';
-import { closeCamera, createPhotoWrap, FinderMemoryError, focal35, focalPx, LIVE_LENS, liveSupported, openCamera, readCar, stopCarFinder, type Car, type Corner, type FitOptions, type LiveRun, type PhotoFit, type PhotoWrap } from '../src/index';
+import { canSaveVideo, closeCamera, createPhotoWrap, FinderMemoryError, focal35, focalPx, LIVE_LENS, liveSupported, openCamera, readCar, stopCarFinder, type Car, type Corner, type FitOptions, type LiveRun, type PhotoFit, type PhotoWrap, type WrappedVideo } from '../src/index';
 import { drawArt, type Sheet } from './art';
 import { $, breathe, say } from './dom';
 import { MUSTANG } from './mustang';
@@ -23,7 +23,14 @@ let photo: HTMLCanvasElement | null = null;
 let isSample = true;
 let lens: number | undefined;
 let fit: PhotoFit | null = null;
-let video: HTMLVideoElement | null = null;
+let camera: HTMLVideoElement | null = null;
+/** A video file with the wrap on, and the file it came from. */
+let film: WrappedVideo | null = null;
+let filmFile: Blob | null = null;
+let playing: { stop(): void } | null = null;
+let hiding = false;
+/** What was made last, kept for the share button. */
+let made: File | null = null;
 let live: LiveRun | null = null;
 let job: AbortController | null = null;
 
@@ -54,17 +61,35 @@ function cancel(): void {
   was?.abort();
 }
 
+/** Puts the video away. */
+function endFilm(): void {
+  playing?.stop();
+  playing = null;
+  film?.close();
+  film = filmFile = null;
+  setSaved(null);
+  $('save').textContent = 'Save the picture';
+}
+
+function setSaved(file: File | null): void {
+  made = file;
+  $('share').hidden = !file || !navigator.canShare?.({ files: [file] });
+}
+
 function endLive(): void {
   live?.stop();
   live = null;
-  closeCamera(video);
-  video = null;
+  closeCamera(camera);
+  camera = null;
 }
 
 /** Puts another 3D car behind the photo. */
 function setCar(car: Car, sheets: Sheet[], name: string, credit: string): Map<string, HTMLCanvasElement> {
   cancel();
   endLive();
+  const again = filmFile;
+  endFilm();
+  filmFile = again; // it is followed anew with the other car
   wrap?.dispose();
   wrap = createPhotoWrap(renderer, car, { modelUrl, wasmUrl });
   const art = drawArt(sheets);
@@ -125,6 +150,7 @@ async function find(more: FitOptions = {}): Promise<boolean> {
 async function usePhoto(file: Blob, sample = false): Promise<void> {
   cancel();
   endLive();
+  endFilm();
   const mine = turn;
   say('Opening the photo');
   try {
@@ -155,6 +181,7 @@ async function useSample(): Promise<void> {
 async function useCamera(): Promise<void> {
   cancel();
   endLive();
+  endFilm();
   const mine = turn;
   say('Starting the camera');
   try {
@@ -163,17 +190,17 @@ async function useCamera(): Promise<void> {
       closeCamera(v);
       return;
     }
-    video = v;
+    camera = v;
   } catch (e) {
     if (mine !== turn) return;
     say((e as Error).name === 'NotAllowedError' ? 'The camera was not allowed.' : "The camera couldn't be started.");
     return;
   }
-  const v = video;
+  const v = camera!;
   ready(false);
   say('Point the camera at the whole car, then tap the picture');
   const preview = () => {
-    if (video !== v || live || v.paused) return;
+    if (camera !== v || live || v.paused) return;
     if (view.width !== v.videoWidth || view.height !== v.videoHeight) {
       view.width = v.videoWidth;
       view.height = v.videoHeight;
@@ -183,7 +210,7 @@ async function useCamera(): Promise<void> {
   };
   preview();
   view.onclick = async () => {
-    if (video !== v || live || v.paused) return;
+    if (camera !== v || live || v.paused) return;
     photo = document.createElement('canvas');
     photo.width = v.videoWidth;
     photo.height = v.videoHeight;
@@ -192,7 +219,7 @@ async function useCamera(): Promise<void> {
     lens = undefined;
     v.pause();
     const found = await find({ lens: [LIVE_LENS, 0.1] });
-    if (video !== v) return;
+    if (camera !== v) return;
     if (!found || !fit) {
       // try again from another spot
       await v.play().catch(() => undefined);
@@ -212,6 +239,81 @@ async function useCamera(): Promise<void> {
   };
 }
 
+// ------------------------------------------------------------------ a video
+
+const left = (share: number, since: number) => {
+  const s = Math.round(((performance.now() - since) / 1000 / share) * (1 - share));
+  return share < 0.15 ? '' : s > 90 ? `, about ${Math.round(s / 60)} minutes left` : `, about ${Math.max(1, s)} seconds left`;
+};
+/** Runs something long, with a Stop button. Undefined when it was stopped. */
+async function long<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T | undefined> {
+  cancel();
+  const mine = (job = new AbortController());
+  $('working').hidden = false;
+  ready(false);
+  try {
+    return await work(mine.signal);
+  } catch (e) {
+    if (mine === job) {
+      console.warn(e);
+      say(e instanceof FinderMemoryError ? 'There is too little memory free for the car finder. Close some tabs and other apps, then try again.' : (e as Error).message);
+    }
+    return undefined;
+  } finally {
+    if (mine === job || !job) $('working').hidden = true;
+  }
+}
+
+function playFilm(): void {
+  if (!film) return;
+  playing = film.play(() => ({ ...look(), show: hiding ? 0 : 1 }), show);
+  ready(true);
+}
+
+async function useVideo(file: Blob): Promise<void> {
+  cancel();
+  endLive();
+  endFilm();
+  photo = null;
+  fit = null;
+  isSample = false;
+  filmFile = file;
+  $('which').hidden = true;
+  say('Opening the video');
+  const since = performance.now();
+  const got = await long((signal) => wrap.video(file, { stretch: $<HTMLInputElement>('other').checked, signal, onProgress: (s) => !signal.aborted && say(`Following the car: ${Math.round(s * 100)}%${left(s, since)}`) }));
+  if (got === undefined) return;
+  if (!got) {
+    say("No car could be followed in this video. Try one where the whole car can be seen, or tick the box if it's a different model.");
+    return;
+  }
+  film = got;
+  view.setAttribute('aria-label', 'Your video with the wrap on the car');
+  $('save').textContent = 'Save the video';
+  say('');
+  playFilm();
+}
+
+async function saveFilm(): Promise<void> {
+  if (!film) return;
+  if (!(await canSaveVideo())) {
+    say("This browser can't make videos. A newer one can.");
+    return;
+  }
+  const from = film;
+  const since = performance.now();
+  setSaved(null);
+  const done = await long((signal) => from.save({ ...look(), show: 1 }, { signal, onProgress: (s) => !signal.aborted && say(`Making the video: ${Math.round(s * 100)}%${left(s, since)}`) }));
+  if (film !== from) return;
+  if (done) {
+    const file = new File([done], 'my-car-wrap.mp4', { type: 'video/mp4' });
+    setSaved(file);
+    say('Your video is ready.');
+    keep(file);
+  }
+  playFilm();
+}
+
 // ------------------------------------------------------------------ the 3D car
 
 function useOwnCar(own: OwnCar): void {
@@ -220,6 +322,10 @@ function useOwnCar(own: OwnCar): void {
   const art = setCar(own.car, sheets, own.name, c ? `3D car: "${c.title}" by ${c.author}, ${c.license}.` : '');
   $('sampleCar').hidden = false;
   $('sample').hidden = true; // it is a photo of the Mustang
+  if (filmFile) {
+    void useVideo(filmFile);
+    return;
+  }
   if (photo && !isSample) {
     void find();
     return;
@@ -230,14 +336,15 @@ function useOwnCar(own: OwnCar): void {
   show(drawCar(renderer, own, art, Math.round(1200 * Math.max(1, k)), Math.round(1200 / Math.min(1, k))));
   stage.classList.add('light');
   view.setAttribute('aria-label', 'Your 3D car with the design on it');
-  say('Your car is ready. Now choose a photo of it.');
+  say('Your car is ready. Now choose a photo or video of it.');
 }
 
 async function useMustang(): Promise<void> {
   setCar(mustang, MUSTANG.sheets, `${MUSTANG.name}, the sample`, SAMPLE_CREDIT);
   $('sampleCar').hidden = true;
   $('sample').hidden = false;
-  if (photo && !isSample) await find();
+  if (filmFile) await useVideo(filmFile);
+  else if (photo && !isSample) await find();
   else await useSample();
 }
 
@@ -265,16 +372,26 @@ const picker = (button: string, input: string, use: (files: File[]) => void) => 
   };
 };
 picker('ownCar', 'carFile', openCarFiles);
-picker('pick', 'file', (f) => void usePhoto(f[0]));
+const isVideo = (f: File) => f.type.startsWith('video/') || /\.(mp4|mov|m4v|webm)$/i.test(f.name);
+const openFile = (f: File) => void (isVideo(f) ? useVideo(f) : usePhoto(f));
+picker('pick', 'file', (f) => openFile(f[0]));
 $('sampleCar').onclick = () => void useMustang();
 $('sample').onclick = () => void useSample();
 $('live').onclick = () => void useCamera();
 $('other').onchange = () => {
-  if (photo && !live) void find();
+  if (filmFile) void useVideo(filmFile);
+  else if (photo && !live) void find();
+};
+$('stop').onclick = () => {
+  cancel();
+  $('working').hidden = true;
+  say('Stopped.');
+  if (film) playFilm();
 };
 $('gain').oninput = $('keep').oninput = redraw;
 
 const bare = (on: boolean) => () => {
+  hiding = on;
   if (photo && fit && !live) show(on ? photo : wrap.draw(photo, fit, look()));
 };
 $('compare').onpointerdown = bare(true);
@@ -284,21 +401,35 @@ $('compare').onkeydown = (e) => {
 for (const n of ['pointerup', 'pointerleave', 'pointercancel', 'keyup', 'blur'] as const) $('compare').addEventListener(n, bare(false));
 $('compare').addEventListener('contextmenu', (e) => e.preventDefault());
 
-$('save').onclick = () =>
+/** Hands a file to the browser's downloads. */
+function keep(file: File): void {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file);
+  a.download = file.name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+}
+$('save').onclick = () => {
+  if (film) {
+    void saveFilm();
+    return;
+  }
   view.toBlob(
     (b) => {
       if (!b) return;
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(b);
-      a.download = 'my-car-wrap.jpg';
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      const file = new File([b], 'my-car-wrap.jpg', { type: 'image/jpeg' });
+      setSaved(file);
+      keep(file);
     },
     'image/jpeg',
     0.92,
   );
+};
+$('share').onclick = () => {
+  if (made) void navigator.share({ files: [made] }).catch(() => undefined);
+};
 
-// a photo or a 3D car dropped anywhere on the page
+// a photo, a video or a 3D car dropped anywhere on the page
 window.addEventListener('dragover', (e) => {
   e.preventDefault();
   document.body.classList.add('drop');
@@ -311,7 +442,7 @@ window.addEventListener('drop', (e) => {
   document.body.classList.remove('drop');
   const files = [...(e.dataTransfer?.files ?? [])];
   if (!files.length || $<HTMLButtonElement>('ownCar').disabled || !$('check').hidden) return;
-  if (files.length === 1 && files[0].type.startsWith('image/')) void usePhoto(files[0]);
+  if (files.length === 1 && (files[0].type.startsWith('image/') || isVideo(files[0]))) openFile(files[0]);
   else openCarFiles(files);
 });
 window.addEventListener('pagehide', () => {
@@ -319,7 +450,7 @@ window.addEventListener('pagehide', () => {
   stopCarFinder();
 });
 
-Object.assign(window, { demo: { fit: () => fit, live: () => live } }); // for tests
+Object.assign(window, { demo: { fit: () => fit, live: () => live, film: () => film } }); // for tests
 void breathe()
   .then(start)
   .catch((e) => {
